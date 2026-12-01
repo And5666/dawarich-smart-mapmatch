@@ -7,10 +7,10 @@ from . import assemble, valhalla
 from .clean import clean
 from .geo import haversine
 from .match import fit_score, match_segment
-from .modes import label, runs, summary_speed
+from .modes import DEVICE_PEAK_KMH, device_peak_kmh, holds_driving_speed, label, runs, summary_speed
 from .quality import between, deviations, path_km, percentile
 
-ENGINE_VERSION = "2.12.1"
+ENGINE_VERSION = "2.13.0"
 MODES = ("walk", "cycle", "drive", "train", "stay", "raw")
 MOVING = ("walk", "cycle", "drive", "train")
 NO_MAP_FRAC = 0.75   # share of sampled fixes with no map under them: the trip is abroad
@@ -19,12 +19,36 @@ NO_MAP_FRAC = 0.75   # share of sampled fixes with no map under them: the trip i
 FIT_EDGE = 0.08            # fit_score: 0.08 is 8% more fixes on the network, or 8 m closer
 FIT_EDGE_SLOW = 0.25       # for a segment that never looked faster than a bike
 RIDE_FAST_P90_KMH = 30.0
+# Where the two profiles fit equally well, the roads each one used break the
+# tie: a line through a cycleway or a footpath is not the car's. On ordinary
+# streets both land on the same roads, so this says nothing there.
+ROAD_CLASS_WEIGHT = 0.02
+CYCLE_CLASSES = ("cycleway", "path", "track", "bridleway", "footway", "pedestrian", "steps")
+NOT_DRIVE_CLASSES = ("cycleway", "footway", "path", "steps", "pedestrian", "bridleway")
+
+
+def _class_score(mode: str, res: dict[str, Any]) -> float:
+    """-1..1: how plausible the roads this mode landed on are for it."""
+    kinds = [a["kind"] for a in (res.get("anchors") or []) if a]
+    if not kinds:
+        return 0.0
+    if mode == "drive":
+        return -sum(1 for k in kinds if any(w in k for w in NOT_DRIVE_CLASSES)) / len(kinds)
+    if mode == "cycle":
+        return sum(1 for k in kinds if any(w in k for w in CYCLE_CLASSES)) / len(kinds)
+    return 0.0
 
 
 def _choose_road(fixes: list[dict[str, Any]], mode: str) -> tuple[str, dict[str, Any]]:
     """Settle cycle-vs-drive by speed, and by fit where speed is ambiguous."""
     sp = summary_speed(fixes)
-    if mode == "cycle" and sp["p90"] > 45:
+    # A bike passes 45 km/h for seconds on a descent; a car holds a road speed
+    # for minutes. That is a length of time above a speed, not a share of the
+    # samples, so it still shows on a track logged every half minute.
+    # Three ways to prove a car: the speed distribution, a road speed held for
+    # minutes, or one instant of Doppler speed no bike reaches.
+    if mode == "cycle" and (sp["p90"] > 45 or holds_driving_speed(fixes)
+                            or device_peak_kmh(fixes) >= DEVICE_PEAK_KMH):
         mode = "drive"
     if mode == "drive" and sp["p90"] <= 40 and sp["median"] <= 30:
         alts = ("drive", "cycle")
@@ -49,6 +73,7 @@ def _choose_road(fixes: list[dict[str, Any]], mode: str) -> tuple[str, dict[str,
         sc = fit_score(fixes, res)
         if k == 0:
             sc += edge  # the speed-based label wins unless the other fits clearly better
+        sc += ROAD_CLASS_WEIGHT * _class_score(m, res)   # only breaks near-ties
         if best is None or sc > best[0]:
             best = (sc, m, res)
     return best[1], best[2]

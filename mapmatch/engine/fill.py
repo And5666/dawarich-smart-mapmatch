@@ -246,11 +246,11 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
     typical = TYPICAL_KMH.get(mode, 30.0)
     profile = PROFILE.get(mode)
     profiles = [profile] if profile else []
-    # One-way streets and anchors on the far carriageway make short car/bike
-    # routes loop round the block. A walking route follows the same streets
-    # without those restrictions, so try it before giving up on a short gap.
-    if profile and profile != "pedestrian" and chord <= SHORT_GAP_M:
-        profiles.append("pedestrian")
+    # One-way streets and anchors on the far carriageway make short bike routes
+    # loop round the block, and a walking route follows the same streets without
+    # those restrictions. Never for a car: the walking profile will happily cut
+    # through a housing estate on footpaths, and no car goes that way. A car's
+    # route that goes round the block is the car's route (see _way_round).
     attempts: list[tuple[str, list[dict[str, Any]], bool]] = []
     if strength != "strict":
         for prof in profiles:
@@ -279,11 +279,14 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
     def judge(shape: list[tuple[float, float]], check: bool) -> str:
         bad = _plausible(shape, a, b, mids, vmax, typical, raw_path, chord, check, mode in TRAIL_MODES,
                          mode, force)
-        if not bad and not mids and not force and _way_round(_length(shape), chord):
-            # Two fixes a short hop apart, nothing recorded between them, and
-            # a route several times the hop: an anchor on the far carriageway
-            # or a one-way street sends the car round the block. Try the next
-            # profile (walking follows the same streets either way round).
+        if not bad and not mids and not force and mode in TRAIL_MODES \
+                and _way_round(_length(shape), chord):
+            # Two fixes a short hop apart, nothing recorded between them, and a
+            # route several times the hop: a fix snapped to the far side of a
+            # stream, or to a track that only leads back. Only on foot and by
+            # bike does that mean the route is wrong: a car sent round the block
+            # by a one-way or a dual carriageway is being sent the legal way,
+            # and rejecting it only buys a straight line through the houses.
             bad = "way_round"
         return bad
 

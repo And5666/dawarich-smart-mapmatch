@@ -77,6 +77,53 @@ def test_split_trips_by_long_stay_and_gap_and_drops_jitter():
     assert [len(t) for t in trips][0] >= len(morning) - 1
 
 
+def test_a_trip_ends_where_the_person_stopped():
+    """The fixes recorded where a trip stopped used to belong to no trip at all:
+    the line stopped at the last fix while still moving, so the points on the
+    corner read as ones the matcher had missed, matched or not."""
+    from mapmatch.engine.trips import EDGE_M
+    drive = track(DRIVE)
+    corner = track([(170, 20)], start=(drive[-1]["lat"], drive[-1]["lon"]),
+                   t0=drive[-1]["timestamp"] + 30)          # 171 m on, 30 s later: parking
+    stop = track([(1, 1), (-1, -1)] * 22, start=(corner[-1]["lat"], corner[-1]["lon"]),
+                 t0=corner[-1]["timestamp"] + 60, dt=60)     # 44 min at the corner
+    ride = track(DRIVE, start=(stop[-1]["lat"], stop[-1]["lon"]), t0=stop[-1]["timestamp"] + 30)
+    from mapmatch.engine.geo import haversine
+    assert haversine(drive[-1]["lat"], drive[-1]["lon"], corner[-1]["lat"], corner[-1]["lon"]) > 60, \
+        "a real move to the corner, not scatter"
+    assert haversine(drive[-1]["lat"], drive[-1]["lon"], corner[-1]["lat"], corner[-1]["lon"]) <= EDGE_M
+    trips = split_trips(drive + corner + stop + ride)
+    assert len(trips) == 2
+    a, b = trips
+    assert (a[-1]["lat"], a[-1]["lon"]) == (corner[-1]["lat"], corner[-1]["lon"]), \
+        "the drive ends at the corner, not short of it"
+    assert (b[0]["lat"], b[0]["lon"]) == (stop[-1]["lat"], stop[-1]["lon"]), \
+        "and the ride leaves from the same corner, so the two lines meet"
+    assert not any(p.get("_edge") for t in trips for p in t), "the marker never leaks out"
+
+
+def test_a_stop_far_away_or_long_after_does_not_move_a_trips_end():
+    """The boundary fix is only taken when the stop began just after the trip
+    ended; otherwise a trip's end would be dragged across the map."""
+    drive = track(DRIVE)
+    later = track([(300, 0)], start=(drive[-1]["lat"], drive[-1]["lon"]),
+                  t0=drive[-1]["timestamp"] + 4000)          # 400 m on, but over an hour later
+    stop = track([(1, 0), (-1, 0)] * 30, start=(later[-1]["lat"], later[-1]["lon"]),
+                 t0=later[-1]["timestamp"] + 60)
+    trips = split_trips(drive + later + stop)
+    assert len(trips) == 1
+    assert trips[0][-1]["timestamp"] == drive[-1]["timestamp"], "an hour later is not this trip's end"
+
+
+def test_a_boundary_fix_never_turns_jitter_into_a_trip():
+    """A trip has to qualify on its moving fixes. Two of them plus a stop is
+    still not a trip, however long the stop was."""
+    two = track([(300, 0)])                                  # two fixes, 300 m apart
+    stop = track([(1, 0), (-1, 0)] * 30, start=(two[-1]["lat"], two[-1]["lon"]),
+                 t0=two[-1]["timestamp"] + 60)
+    assert split_trips(two + stop) == []
+
+
 # ---------------------------------------------------------------- modes
 def test_speeds_prefer_device_velocity():
     pts = track(WALK, velocity=15.0)               # positions say 5 km/h, phone says 54 km/h
@@ -690,29 +737,25 @@ def test_a_ride_does_not_turn_into_a_drive_without_a_stop():
     assert labels[-1] == "drive"
 
 
-def test_a_routed_gap_that_goes_round_the_block_is_drawn_straight(fake_valhalla):
-    """Two fixes 120 m apart with nothing between them: a route four times
-    that length is an anchor on the wrong side of the road, not a journey.
-    (A route too long for the time it took is a different thing, and stays a
-    straight line that is shown as a doubt.)"""
+def test_a_detour_a_car_must_make_is_kept_but_a_trail_route_is_not(fake_valhalla):
+    """Two fixes 120 m apart with nothing between them. A route several times
+    that length is a bad anchor for a walk or a ride, so it is drawn straight.
+    For a car it is often the only legal way round — a one-way, a dual
+    carriageway — and rejecting it bought worse: a straight line through the
+    houses, or a pedestrian route across a housing estate that no car can drive.
+    """
     a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
     lat, lon = offset(LAT0, LON0, 120, 0)
     b = {"lat": lat, "lon": lon, "timestamp": T0 + 40}
-    fake_valhalla.route_detour = 3.0          # about 500 m for the 120 m hop, at a speed a car can do
-    out = fill(a, [], b, "drive")
-    assert out["kind"] == "join" and "way_round" in out["why"] and len(out["coords"]) == 2
+    fake_valhalla.route_detour = 3.0
+    drive = fill(a, [], b, "drive")
+    assert drive["kind"] == "filled" and len(drive["coords"]) > 2, "a car is sent the legal way"
+    # The same detour on foot, at walking pace: the map is wrong, not the walker.
+    slow = {"lat": lat, "lon": lon, "timestamp": T0 + 300}
+    walk = fill(a, [], slow, "walk")
+    assert walk["kind"] != "filled", "on foot a route round the block is a bad anchor"
     fake_valhalla.route_detour = 1.2
     assert fill(a, [], b, "drive")["kind"] == "filled", "an ordinary route is kept"
-
-
-def test_gps_kept_point_for_point_is_not_a_doubt():
-    from mapmatch.engine.api import _unsure_km
-    dense = [[LAT0, LON0 + k * 0.0005, T0 + 30 * k, 1] for k in range(20)]          # 33 m steps
-    sparse = [[LAT0, LON0 + k * 0.01, T0 + 300 * k, 1] for k in range(3)]           # 650 m steps
-    seg = lambda kind, coords, km: [{"mode": "walk", "pieces": [{"kind": kind, "coords": coords, "km": km}]}]
-    assert _unsure_km(seg("raw", dense, 0.62)) == 0
-    assert _unsure_km(seg("raw", sparse, 1.3)) > 1.2
-    assert _unsure_km(seg("straight", sparse[:2], 0.65)) == 0.65
 
 
 def test_a_routed_gap_keeps_the_times_of_the_fixes_along_it():
@@ -937,3 +980,97 @@ def test_a_straight_line_through_buildings_is_not_drawn(monkeypatch):
     segs = [{"mode": "walk", "pieces": [{"kind": "straight", "coords": hop, "n_in": 0, "km": 0.08}]}]
     assemble.unlink(segs)
     assert not segs[0]["pieces"][0].get("unlinked"), "across a square it is"
+
+
+# ---------------------------------------------------------------- drive vs cycle
+def test_a_bike_descending_is_not_a_drive():
+    """Above cycling speed for a few seconds is a descent, not a car."""
+    from mapmatch.engine.modes import holds_driving_speed, sustained_above
+    descent = [(20, 0)] * 5 + [(60, 0)] * 2 + [(20, 0)] * 5      # 60 km/h for one interval
+    pts = track(descent, dt=30)
+    assert not holds_driving_speed(pts)
+    assert sustained_above(pts, 40.0) < 60.0
+
+
+def test_a_car_holding_road_speed_is_a_drive_even_logged_sparsely():
+    """The point of measuring time above a speed: a 34 s log still shows a car
+    covering a kilometre at 50 km/h, which no bike holds."""
+    from mapmatch.engine.modes import holds_driving_speed
+    # 460 m per 34 s ≈ 49 km/h, held for six intervals ≈ 3.4 minutes
+    pts = track([(460, 0)] * 6, dt=34)
+    assert holds_driving_speed(pts)
+
+
+def test_the_roads_a_line_lands_on_break_a_tie():
+    """On ordinary streets both profiles land on the same roads, so this must
+    say nothing there — and speak up on a cycleway."""
+    from mapmatch.engine.api import _class_score
+    def res(*kinds):
+        return {"anchors": [{"kind": k, "dist": 3.0} for k in kinds]}
+    assert _class_score("cycle", res("residential road", "tertiary road")) == 0.0
+    assert _class_score("drive", res("residential road", "tertiary road")) == 0.0
+    assert _class_score("cycle", res("cycleway path", "cycleway path")) == 1.0
+    assert _class_score("drive", res("cycleway path", "cycleway path")) == -1.0
+    assert _class_score("drive", res()) == 0.0
+
+
+def test_a_held_road_speed_turns_a_ride_into_a_drive(fake_valhalla):
+    from mapmatch.engine.api import _choose_road
+    pts = track([(460, 0)] * 6, dt=34)          # ~49 km/h held: a car, logged sparsely
+    mode, res = _choose_road(pts, "cycle")
+    assert mode == "drive" and res["anchors"]
+
+
+def test_a_doppler_reading_is_only_believed_when_the_ground_agrees():
+    """A single reading can be a glitch: a ride showed 53 km/h while covering
+    19 km/h of ground. A car at 55 leaves 45 m behind it in three seconds."""
+    from mapmatch.engine.modes import device_peak_kmh
+    walk = track(WALK)                              # 4.8 km/h on the ground
+    walk[3]["velocity"] = 15.3                      # 55 km/h on the clock, a glitch
+    assert device_peak_kmh(walk) == 0.0
+    car = track([(460, 0)] * 5, dt=34)              # ~49 km/h on the ground
+    car[2]["velocity"] = 15.3                       # ...and 55 km/h on the clock
+    assert device_peak_kmh(car) >= 50.0
+    first = track([(460, 0)] * 5, dt=34)
+    first[0]["velocity"] = 15.3                     # the first fix is not the trip
+    assert device_peak_kmh(first) == 0.0
+
+
+def test_a_stretch_no_walk_could_cover_is_not_a_walk():
+    """A 507 m step in 42 s is 43 km/h: the gap could not have been walked, so it
+    was refused, then hidden — a trip with a hole and 'cannot be routed'."""
+    from mapmatch.engine.modes import label
+    walk = track([(40, 0)] * 6, dt=40)
+    jump = [{"lat": walk[-1]["lat"] - 0.0045, "lon": walk[-1]["lon"],
+             "timestamp": walk[-1]["timestamp"] + 42, "accuracy": 25.0}]
+    more = track([(8, 0)] * 4, start=(jump[0]["lat"], jump[0]["lon"]),
+                 t0=jump[0]["timestamp"] + 40, dt=40)
+    labels, forced, _ = label(walk + jump + more)
+    assert "drive" in labels or "cycle" in labels, "the impossible step is not walking"
+    assert labels[0] == "walk" and labels[-1] == "walk", "the walking either side is untouched"
+
+
+def test_an_ordinary_walk_is_all_walk():
+    from mapmatch.engine.modes import label
+    labels, _, _ = label(track([(40, 0)] * 12))
+    assert set(labels) == {"walk"}
+
+
+
+
+def test_a_long_excursion_up_the_road_and_back_is_a_journey_not_a_glitch():
+    """A receiver's excursion is bounded: it wanders tens of metres and comes
+    back to where it was. Half a kilometre up the road and back in a minute, and
+    on somewhere else afterwards, is a vehicle going somewhere — even when the
+    track either side is creeping and the pace looks like a spike. Dropping it
+    cut the corner instead of following the road."""
+    from mapmatch.engine.clean import clean
+    step = 1 / 111_320.0
+    def at(north, k):
+        return {"lat": LAT0 + north * step, "lon": LON0, "timestamp": T0 + 40 * k, "accuracy": 12}
+    # creeping, 270 m up the road, back down to a different place, then on
+    run = [at(0, k) for k in range(4)] + [at(270, 4)] + [at(100, k) for k in range(5, 9)]
+    _, dropped = clean(run, jitter=True)
+    assert not dropped, "564 m of path in 77 s is not the receiver wandering"
+    # (a short hop out and back is still dropped: see
+    # test_one_fix_that_jumps_off_a_walk_and_back_is_dropped)

@@ -1,5 +1,50 @@
 # Changes
 
+## 2.13.0
+
+Found by looking at one week of real trips on the map: a corner the line never
+reached, a drive drawn as a ride, a gap that cut through a housing estate, and a
+turn-round up a side road thrown away as a bad fix.
+
+- **A trip ends where you stopped.** The last stretch of a trip is usually a
+  stop, and a stop's fixes were cut out of the trip entirely: the line ended at
+  the last fix while still moving and the recorded points on the corner belonged
+  to no trip, so they read as ones the matcher had missed — before matching as
+  well as after. The first fix of the stop that closes a trip is now its last
+  position, and the next trip leaves from the last fix of that same stop, so the
+  two lines meet at the corner. Taken only when the stop began within 300
+  seconds and 500 m of the trip's end; a trip still has to qualify on its moving
+  fixes, so a boundary fix cannot turn jitter into a trip.
+- **A stretch no walk could cover is not a walk.** A 507 m step in 42 seconds
+  inside a walk segment was refused as a walking route, then hidden: a trip with
+  a hole in it and a note that it could not be routed, when a car had simply
+  driven it. Any interval that beats its mode's own speed limit relabels that
+  stretch to the next mode up, so the gap is filled by something that could have
+  covered it.
+- **A drive is never routed on footpaths.** When a car's route went round the
+  block, the walking profile was tried as a substitute, on the assumption that
+  it follows the same streets. It does not: it cut through a housing estate on
+  footpaths, which is no route a car can take. A car is now only ever given a
+  car route.
+- **A car's detour round the block is kept.** Rejecting a route several times
+  the hop is right on foot and by bike — the anchor is usually wrong — but a car
+  sent round by a one-way or a dual carriageway is being sent the legal way.
+  Rejecting it only bought a straight line through the houses.
+- **A long excursion is a journey, not a bad fix.** A receiver's excursion is
+  bounded: tens of metres, and back to where it was. The side-step rule had no
+  upper bound, so a genuine 564 m turn-round up a side road and back in 77
+  seconds was thrown away as a spike, and the corner was cut instead of
+  following the road. Excursions adding more than 300 m of path are now kept.
+- **A hold road speed proves a car, at any sampling rate.** Speed shares are
+  computed from a smoothed series, and a fix every 34 seconds smears an
+  ordinary town drive down to cycling speed. Sustained speed (60 s above
+  40 km/h) and one Doppler reading backed by the ground covered either side
+  (50 km/h, ignoring the first and last fix, which often carry the speed of
+  whatever came before) both settle it — a bike cannot fake either.
+- **When two profiles fit equally, the roads decide.** A line through a
+  cycleway or a footpath is not the car's. On ordinary streets both land on the
+  same roads, so this only breaks near-ties.
+
 ## 2.12.1
 
 Six trips flagged "need a look" after 2.12.0, each traced to a rule:

@@ -462,6 +462,9 @@ def label(fixes: list[dict[str, Any]], overrides: list[dict[str, Any]] | None = 
     _one_vehicle(fixes, labels, held)
     # Judged over the whole walk, pauses included, not leg by leg.
     _fast_walks_are_rides(fixes, speeds(fixes) if n else [], labels, forced)
+    # A stretch no walk or ride could have covered is not a walk or a ride,
+    # whatever the speeds either side of it averaged to.
+    _impossible_steps(fixes, labels, held)
     # Each override is its own run, so a split segment keeps both halves even
     # while they share a mode.
     # A train run that contains such a hole is one ride: keep it one segment.
@@ -511,3 +514,115 @@ def summary_speed(fixes: list[dict[str, Any]]) -> dict[str, float]:
     if not v:
         return {"median": 0.0, "p90": 0.0}
     return {"median": v[len(v) // 2], "p90": v[min(len(v) - 1, int(math.ceil(len(v) * 0.9)) - 1)]}
+
+
+# A car holds a road speed for minutes; a bike only passes it on a descent, for
+# seconds. That is a length of time above a speed, not a share of samples, so it
+# holds at any sampling rate: a fix every half minute is enough to see a car
+# travel a kilometre at 45 km/h, and a bike cannot fake it.
+DRIVE_HOLD_KMH = 40.0
+DRIVE_HOLD_S = 60.0
+
+
+def interval_speeds(fixes: list[dict[str, Any]]) -> list[float]:
+    """Speed in km/h between consecutive fixes, one per interval.
+
+    Deliberately not the smoothed `speeds()`: this asks how long a speed was
+    held, and a 5-fix median erases the fast intervals of a sparsely logged
+    track, which is exactly the evidence wanted here."""
+    out = []
+    for a, b in zip(fixes, fixes[1:]):
+        dt = b["timestamp"] - a["timestamp"]
+        d = haversine(a["lat"], a["lon"], b["lat"], b["lon"])
+        out.append(d / dt * 3.6 if dt > 0 else 0.0)
+    return out
+
+
+def sustained_above(fixes: list[dict[str, Any]], kmh: float) -> float:
+    """Seconds in the longest unbroken run of intervals above `kmh`.
+
+    Always measured on interval speeds, so the result is a duration; the
+    smoothed `speeds()` is one value per fix and would not line up."""
+    v = interval_speeds(fixes)
+    best = 0.0
+    cur = 0.0
+    for k, sp in enumerate(v):
+        dt = fixes[k + 1]["timestamp"] - fixes[k]["timestamp"]
+        if dt <= 0:
+            continue
+        if sp > kmh:
+            cur += dt
+            best = max(best, cur)
+        else:
+            cur = 0.0
+    return best
+
+
+def holds_driving_speed(fixes: list[dict[str, Any]]) -> bool:
+    """True when the track stayed above cycling speed long enough that it cannot
+    have been a bike. Speed is measured per fix, but the evidence is duration."""
+    return sustained_above(fixes, DRIVE_HOLD_KMH) >= DRIVE_HOLD_S
+
+
+# The phone's Doppler speed is instantaneous, so it is not limited by how often
+# the track was logged: one reading of 55 km/h is a car whatever the fix
+# interval. A bike cannot hold that and rarely reaches it at all. The first and
+# last fixes are left out: the first often carries the speed of the movement
+# before the trip began (a car pulling up, the phone starting to log).
+DEVICE_PEAK_KMH = 50.0
+
+
+def device_peak_kmh(fixes: list[dict[str, Any]]) -> float:
+    """Highest Doppler speed that the positions back up.
+
+    Doppler is instantaneous, so it is not limited by how often the track was
+    logged — but a single reading can be a glitch, and the first fixes of a trip
+    often carry the speed of whatever happened before it. A reading is only
+    believed when the ground covered either side of it agrees within a fifth:
+    a car at 55 km/h moves 45 m in three seconds, and no glitch does that.
+    """
+    v = interval_speeds(fixes)
+    best = 0.0
+    for i in range(1, len(fixes) - 1):
+        dv = fixes[i].get("velocity")
+        if not dv or dv <= 0:
+            continue
+        sp = float(dv) * 3.6
+        if sp < DEVICE_PEAK_KMH:
+            continue
+        either = max(v[i - 1] if i - 1 < len(v) else 0.0, v[i] if i < len(v) else 0.0)
+        if either >= DEVICE_PEAK_KMH * 0.8:      # 40 km/h of real ground covered
+            best = max(best, sp)
+    return best
+
+
+def _impossible_steps(fixes: list[dict[str, Any]], labels: list[str],
+                      held: list[bool]) -> None:
+    """A walk cannot cover ground faster than walking speed, nor a ride faster
+    than a bike: an interval that beats the label's own limit means the label is
+    wrong there, however the speeds either side averaged out.
+
+    This matters past the colour. A gap filled in a mode that could not have
+    covered it is refused, and then left undrawn — a trip with a hole in it and
+    a note that it could not be routed, when a car had simply driven it. The
+    stretch is relabelled to the next mode up so the gap is filled by something
+    that could have done it. It runs last, so a short stretch is not merged into
+    its neighbours and swallowed.
+    """
+    for m, a, b in runs(labels):
+        if m not in ("walk", "cycle"):
+            continue
+        top = VMAX_KMH[m]
+        for k in range(a + 1, b):
+            if held[k] or held[k - 1]:
+                continue
+            dt = fixes[k]["timestamp"] - fixes[k - 1]["timestamp"]
+            if dt <= 0:
+                continue
+            d = haversine(fixes[k - 1]["lat"], fixes[k - 1]["lon"], fixes[k]["lat"], fixes[k]["lon"])
+            kmh = d / dt * 3.6
+            if kmh <= top:
+                continue
+            up = "cycle" if kmh <= VMAX_KMH["cycle"] else "drive"
+            labels[k - 1] = up
+            labels[k] = up
