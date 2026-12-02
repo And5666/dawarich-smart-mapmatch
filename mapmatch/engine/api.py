@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import assemble, valhalla
+from . import assemble, dry, valhalla
 from .clean import clean
 from .geo import haversine
 from .match import fit_score, match_segment
 from .modes import label, runs, summary_speed
 from .quality import between, deviations, path_km, percentile
 
-ENGINE_VERSION = "2.13.1"
+ENGINE_VERSION = "2.13.2"
 MODES = ("walk", "cycle", "drive", "train", "stay", "raw")
 MOVING = ("walk", "cycle", "drive", "train")
 NO_MAP_FRAC = 0.75   # share of sampled fixes with no map under them: the trip is abroad
@@ -311,6 +311,8 @@ def match_trip(points: list[dict[str, Any]], overrides: list[dict[str, Any]] | N
     segments = assemble.connect(segments, strength, keep_gap, force_gap)
     segments = assemble.merge_same_mode(segments)
     assemble.unlink(segments)
+    # Nothing drawn runs over water but on a bridge or in a tunnel: routed round it, or not drawn.
+    dry.keep_off_water(segments, fixes)
     assemble.finish(segments)
     out = assemble.stream(segments)
     if hooked:
@@ -356,6 +358,7 @@ def _as_recorded(fixes: list[dict[str, Any]], dropped: list[dict[str, Any]], lab
                          "pieces": [assemble._piece("recorded", coords, j - i)]})
     segments = assemble.merge_same_mode(segments)
     assemble.unlink(segments)
+    dry.keep_off_water(segments, fixes)       # (a hole unlink routed is the engine's line, kept GPS or not)
     assemble.finish(segments)
     out = assemble.stream(segments)
     q = quality(fixes, segments, out)

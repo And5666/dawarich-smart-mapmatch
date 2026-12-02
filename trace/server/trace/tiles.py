@@ -13,7 +13,7 @@ from datetime import datetime
 
 EXTENT = 4096
 WORLD_M = 40075016.68557849
-TILE_VER = 2            # 2: lines are drawn de-spiked like the Day view (web line_prep.js cleanForDrawing)
+TILE_VER = 3            # 2: lines are drawn de-spiked like the Day view (web line_prep.js cleanForDrawing); 3: pieces the engine left unlinked (water, buildings) are not drawn
 FLIGHT_STEP_M = 50000   # flights are drawn as great circles: a vertex every 50 km (PostGIS ST_Segmentize on geography)
 _R = 6371000.0
 
@@ -80,7 +80,7 @@ def sync(conn) -> int:
         for mid, res in rows:
             for i, p in enumerate((res or {}).get("pieces") or []):
                 c = p.get("c") or []
-                if p.get("kind") == "stay" or len(c) < 2:
+                if p.get("kind") == "stay" or len(c) < 2 or p.get("u"):    # u: unlinked by the engine, never drawn
                     continue
                 if p.get("kind") != "straight":
                     c = clean_for_drawing(c)

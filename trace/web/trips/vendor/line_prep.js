@@ -92,7 +92,7 @@ export function routeFeatures(journeys, { speed = false } = {}) {
   for (const j of journeys) {
     const raw = j.status && j.status !== 'ok';
     for (const p of j.pieces) {
-      if (!p.coords || p.coords.length < 2) continue;
+      if (!p.coords || p.coords.length < 2 || p.unlinked) continue;   // unlinked by the engine (water, buildings): counted, not drawn
       const thin = p.kind === 'straight' || p.kind === 'filled';
       let coords = p.coords, times = p.times || [];
       // as-recorded lines (the whole journey kept raw, or recorded stretches inside a matched one) get the clean-up

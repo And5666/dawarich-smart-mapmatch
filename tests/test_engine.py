@@ -1450,3 +1450,126 @@ def test_a_short_car_gap_with_no_car_route_takes_the_walking_route(fake_valhalla
     b = {"lat": lat, "lon": lon, "timestamp": T0 + 30}
     out = fill(a, [mid], b, "drive")
     assert out["kind"] == "filled", out.get("why")
+
+
+# ---------------------------------------------------------------- water (2.13.2)
+def _dock(monkeypatch, west_m=40.0, east_m=100.0, south_m=-1e9, bridge_n=None):
+    """Water between west_m and east_m metres east of LON0 (a dock running north-south), optionally a bridge
+    across it at bridge_n metres north of LAT0. The real ground module answers, from this map."""
+    from mapmatch.engine import ground
+    kx = 111320.0 * math.cos(math.radians(LAT0))
+
+    def wet(lat, lon):
+        e, n = (lon - LON0) * kx, (lat - LAT0) * 110540.0
+        on_bridge = bridge_n is not None and abs(n - bridge_n) <= ground.BRIDGE_M
+        return west_m <= e <= east_m and n >= south_m and not on_bridge
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(ground, "wet", wet)
+    return wet
+
+
+def _wline(points_m, t0=T0, dt=10):
+    """[[lat, lon, ts, is_fix]] through (east, north) metres from (LAT0, LON0)."""
+    out = []
+    for k, (e, n) in enumerate(points_m):
+        lat, lon = offset(LAT0, LON0, e, n)
+        out.append([lat, lon, t0 + dt * k, 1])
+    return out
+
+
+def test_a_matched_line_across_a_dock_is_not_drawn_when_no_dry_way_fits(monkeypatch):
+    """A walk went round the head of a dock; the map has a floating pontoon across it as a footway, and the matched
+    line ran over it. With no dry way that fits the time,
+    the stretch over the water is left unconnected; the dry line either side stays."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch)
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: None)
+    coords = _wline([(0, 0), (20, 0), (40, 0), (70, 0), (100, 0), (120, 0), (140, 0)])
+    seg = {"mode": "walk", "pieces": [assemble._piece("matched", coords, 7)]}
+    assert dry.keep_off_water([seg], []) == 1
+    kinds = [(p["kind"], bool(p.get("unlinked"))) for p in seg["pieces"]]
+    assert kinds == [("matched", False), ("straight", True), ("matched", False)], kinds
+    hole = seg["pieces"][1]
+    assert hole["why"] == ["water"] and hole["gap"] == [int(hole["coords"][0][2]), int(hole["coords"][-1][2])]
+    for p in seg["pieces"]:
+        if not p.get("unlinked"):
+            assert dry.wet_m(p["coords"]) == 0.0
+    # the time and the ends are those of the original line
+    assert seg["pieces"][0]["coords"][0] == coords[0] and seg["pieces"][-1]["coords"][-1] == coords[-1]
+
+
+def test_a_line_across_a_dock_takes_the_dry_way_round_when_it_fits(monkeypatch):
+    """The same crossing with time to walk round the head of the dock (it ends 60 m north): the route that
+    goes round replaces the stretch over the water, and the ways under the old line are ruled out."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch, south_m=-60.0)
+    asked = []
+
+    def route(locs, profile="auto", timeout=60.0, radius=None, avoid=None):
+        asked.append(avoid)
+        a, b = locs[0], locs[-1]
+        if not avoid:                                    # the pontoon again
+            return {"shape": [(a["lat"], a["lon"]), (b["lat"], b["lon"])], "length_m": 0, "time_s": 0}
+        round_ = [offset(LAT0, LON0, 30, -1), offset(LAT0, LON0, 30, -70), offset(LAT0, LON0, 110, -70), offset(LAT0, LON0, 110, -1)]
+        return {"shape": [(a["lat"], a["lon"]), *round_, (b["lat"], b["lon"])], "length_m": 0, "time_s": 0}
+    monkeypatch.setattr(valhalla, "route", route)
+    coords = _wline([(0, 0), (20, 0), (40, 0), (70, 0), (100, 0), (120, 0), (140, 0)], dt=45)
+    seg = {"mode": "walk", "pieces": [assemble._piece("matched", coords, 7)]}
+    assert dry.keep_off_water([seg], []) == 1
+    assert [p["kind"] for p in seg["pieces"]] == ["matched", "filled", "matched"]
+    assert seg["pieces"][1]["water"] == "rerouted" and not any(p.get("unlinked") for p in seg["pieces"])
+    assert all(dry.wet_m(p["coords"]) == 0.0 for p in seg["pieces"])
+    assert asked[0] and all(len(ring) == 5 for ring in asked[0]), "the wet stretch is ruled out from the first try"
+    ts = [c[2] for p in seg["pieces"] for c in p["coords"]]
+    assert ts == sorted(ts) and ts[0] == coords[0][2] and ts[-1] == coords[-1][2]
+
+
+def test_a_bridge_a_bank_and_a_train_are_left_alone(monkeypatch):
+    """Over a bridge the water is not water; a path drawn a metre or two inside the bank is the bank; a train's
+    line follows the rails; GPS kept as recorded is not the engine's line; a gap the user keeps is his."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch, bridge_n=0.0)
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no route needed")))
+    over = assemble._piece("matched", _wline([(0, 0), (70, 0), (140, 0)]), 3)
+    bank = assemble._piece("filled", _wline([(30, 50), (41.5, 60), (41.5, 120), (30, 130)]), 2)
+    seg = {"mode": "cycle", "pieces": [over, bank]}
+    across = _wline([(0, 30), (140, 30)])
+    train = {"mode": "train", "pieces": [assemble._piece("matched", across, 2)]}
+    kept = {"mode": "walk", "pieces": [{**assemble._piece("straight", across, 0), "kept": True}]}
+    gps = {"mode": "walk", "pieces": [assemble._piece("recorded", across, 2)]}
+    before = [[dict(p) for p in s["pieces"]] for s in (seg, train, kept, gps)]
+    assert dry.keep_off_water([seg, train, kept, gps], []) == 0
+    assert [[dict(p) for p in s["pieces"]] for s in (seg, train, kept, gps)] == before
+
+
+def test_a_straight_join_over_water_is_never_drawn(monkeypatch):
+    """A plain line between two fixes across the water (a seam to a stop, a hole) is routed round or not drawn,
+    whatever the segment it sits in (a seam kept in a stop's segment carries its own mode)."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch)
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: None)
+    join = {**assemble._piece("join", _wline([(10, 0), (130, 0)], dt=60), 0), "mode": "walk"}
+    seg = {"mode": "stay", "pieces": [assemble._piece("stay", _wline([(10, 0)]), 5), join]}
+    assert dry.keep_off_water([seg], []) == 1
+    assert seg["pieces"][1]["unlinked"] and seg["pieces"][1]["mode"] == "walk"
+
+
+def test_only_the_stretch_over_water_goes(monkeypatch):
+    """A line over a pontoon that runs on into a dry plain line along the quay (open ground): the cut ends at that
+    line's start, so the dry join stays drawn. And a hop with dry ground straight across (a route that strayed onto a
+    landing stage and back) is drawn as the plain line, like any short hop over open ground."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch, west_m=40.0, east_m=60.0)
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: None)
+    over = assemble._piece("matched", _wline([(0, 0), (20, 0), (50, 0), (68, 0)], dt=20), 4)
+    quay = assemble._piece("join", _wline([(68, 0), (150, 0)], t0=T0 + 60, dt=60), 0)
+    seg = {"mode": "walk", "pieces": [over, quay]}
+    assert dry.keep_off_water([seg], []) == 1
+    assert [(p["kind"], bool(p.get("unlinked"))) for p in seg["pieces"]] == [("matched", False), ("straight", True), ("join", False)]
+    assert seg["pieces"][2]["coords"] == quay["coords"]
+    # out to a landing stage and back, between two points on the bank
+    stray = assemble._piece("filled", _wline([(30, 10), (52, 10), (52, 40), (30, 40)], dt=5), 0)
+    seg = {"mode": "cycle", "pieces": [stray]}
+    monkeypatch.setattr(dry.ground, "blocked", lambda *a: "")
+    assert dry.keep_off_water([seg], []) == 1
+    assert [p["kind"] for p in seg["pieces"]] == ["join"] and seg["pieces"][0]["water"] == "joined"

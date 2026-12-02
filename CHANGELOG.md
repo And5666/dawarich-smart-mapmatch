@@ -1,5 +1,27 @@
 # Changes
 
+## 2.13.2
+
+Nothing the engine draws runs over water, except on a bridge or through a tunnel. OpenStreetMap maps floating
+pontoons as footways and steps, so a walk round the head of a dock could be matched or routed straight across it.
+
+- **New pass, `engine/dry.py`, after the trip is assembled.** Every line the engine made up (matched, routed, or a
+  plain line between two fixes; walk, cycle and drive; not train lines, not GPS kept as recorded, not a gap the user
+  keeps) is measured against the basemap's water. A crossing is a stretch more than 3 m out from the bank
+  (`ground.EDGE_M`: paths along a river bank are drawn a metre or two inside it) and more than 8 m long in all
+  (`dry.WET_ALLOW_M`; on a real history of about 600 trips, bank paths reached 4 m beyond the edge and every pontoon
+  crossing 11.6 m or more). Near crossings (40 m) count as one. Bridges and tunnels are not water (`ground.wet`).
+- **What happens to a crossing:** the stretch from 15 m before it to 15 m after it is routed again with the ways under
+  the wet stretch ruled out (`exclude_polygons`, a 6 m strip, up to three tries), through the dry fixes in between,
+  and judged like any other route (`fill._plausible`). A dry route that fits replaces the stretch (`water:
+  "rerouted"`). Failing that, a short hop with dry ground straight across is drawn as a plain line (`water:
+  "joined"`); otherwise the stretch is left unconnected (`unlinked`, `water: "unlinked"`): not drawn, still counted
+  as distance. Only the stretch goes: the dry line either side stays.
+- `ground.wet_runs()`, `ground.afloat()`; `valhalla.route(avoid=)`.
+- Checked on that history (before/after, nightly sweep): 6 trips change, sweep verdicts the same, no errors;
+  engine-drawn line over water (more than 3 m out) went from 114 m in 7 trips to 8 m in 1 (a bank path).
+- Tests: 5 new, synthetic (a made-up dock and bridge).
+
 ## 2.13.1
 
 2.13.0 merged onto 2.12.11 (2.12.1 + 2.12.2 to 2.12.11). Each 2.13.0 rule was checked on a real history: every

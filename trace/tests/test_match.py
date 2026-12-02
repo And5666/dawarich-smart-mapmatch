@@ -357,3 +357,13 @@ def test_route_tiles_and_bounds(conn):
     assert len(c.get("/api/tiles/%d/%d/%d.pbf?start=%s&end=%s" % (z, x, y, d, d)).content) > 20
     assert c.get("/api/tiles/3/99/0.pbf").status_code == 400
     assert c.get("/api/tiles/0/0/0.pbf").status_code == 200
+
+
+def test_compact_keeps_the_engines_unlinked_mark_but_not_on_flights():
+    """A short straight the engine left unlinked (across water) must not be drawn; a flight's straight still is."""
+    from trace import match as M
+    walk = {"kind": "straight", "km": 0.19, "unlinked": True, "coords": [[52.37, 4.89, 0], [52.3715, 4.8915, 200]]}
+    fly = {"kind": "straight", "km": 1450.0, "unlinked": True, "coords": [[41.8, 12.25, 0], [52.31, 4.76, 9000]]}
+    res = {"segments": [{"mode": "walk", "pieces": [walk]}, {"mode": "walk", "pieces": [fly]}]}
+    out = M.compact(res)["result"]["pieces"]
+    assert out[0].get("u") is True and out[1]["mode"] == "flight" and not out[1].get("u")

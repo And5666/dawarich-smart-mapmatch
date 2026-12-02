@@ -157,8 +157,11 @@ def compact(res: dict) -> dict:
             km = float(p.get("km") or 0.0)
             if p["kind"] == "straight":
                 mode = straight_mode(mode, p.get("coords") or [])
-            pieces.append({"mode": mode, "kind": p["kind"], "km": round(km, 3),
-                           "c": [[round(c[0], 6), round(c[1], 6), int(round(c[2]))] for c in p.get("coords") or []]})
+            piece = {"mode": mode, "kind": p["kind"], "km": round(km, 3),
+                     "c": [[round(c[0], 6), round(c[1], 6), int(round(c[2]))] for c in p.get("coords") or []]}
+            if p.get("unlinked") and mode != "flight":
+                piece["u"] = True        # the engine left it unconnected (across water / buildings, no way fits): counted, never drawn
+            pieces.append(piece)
             if mode not in ("stay", "raw", "unknown"):
                 modes[mode] += km
     kinds = {p["kind"] for p in pieces}

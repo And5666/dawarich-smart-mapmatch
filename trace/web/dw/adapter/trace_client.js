@@ -104,7 +104,7 @@ export class TraceClient {
         if (p.mode === 'stay' || p.kind === 'stay' || !p.c || p.c.length < 2) continue;
         const c = p.c;
         pieces.push({ mode: p.kind === 'raw' || p.mode === 'raw' ? 'raw' : p.mode, kind: p.kind, km: p.km, coords: c.map(x => [x[1], x[0]]), times: c.map(x => x[2] == null ? null : x[2] * 1000),
-          t0: (c[0][2] ?? t0 / 1000) * 1000, t1: (c[c.length - 1][2] ?? t1 / 1000) * 1000 });
+          t0: (c[0][2] ?? t0 / 1000) * 1000, t1: (c[c.length - 1][2] ?? t1 / 1000) * 1000, unlinked: !!p.u });   // u: engine left it unconnected (never drawn)
       }
       out.push({ id: j.id, t0, t1, status: j.status || null, pieces });
     }
