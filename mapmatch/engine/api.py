@@ -7,10 +7,10 @@ from . import assemble, valhalla
 from .clean import clean
 from .geo import haversine
 from .match import fit_score, match_segment
-from .modes import DEVICE_PEAK_KMH, device_peak_kmh, holds_driving_speed, label, runs, summary_speed
+from .modes import label, runs, summary_speed
 from .quality import between, deviations, path_km, percentile
 
-ENGINE_VERSION = "2.13.0"
+ENGINE_VERSION = "2.13.1"
 MODES = ("walk", "cycle", "drive", "train", "stay", "raw")
 MOVING = ("walk", "cycle", "drive", "train")
 NO_MAP_FRAC = 0.75   # share of sampled fixes with no map under them: the trip is abroad
@@ -42,13 +42,11 @@ def _class_score(mode: str, res: dict[str, Any]) -> float:
 def _choose_road(fixes: list[dict[str, Any]], mode: str) -> tuple[str, dict[str, Any]]:
     """Settle cycle-vs-drive by speed, and by fit where speed is ambiguous."""
     sp = summary_speed(fixes)
-    # A bike passes 45 km/h for seconds on a descent; a car holds a road speed
-    # for minutes. That is a length of time above a speed, not a share of the
-    # samples, so it still shows on a track logged every half minute.
-    # Three ways to prove a car: the speed distribution, a road speed held for
-    # minutes, or one instant of Doppler speed no bike reaches.
-    if mode == "cycle" and (sp["p90"] > 45 or holds_driving_speed(fixes)
-                            or device_peak_kmh(fixes) >= DEVICE_PEAK_KMH):
+    # 2.13.0 also took a road speed held for a minute (modes.holds_driving_speed) or one Doppler reading
+    # backed by the ground (modes.device_peak_kmh) as proof of a car. Not used here (2.13.1): on
+    # a real history the only trip it changed was a mountain-bike ride whose
+    # 2.8 km descent became a drive. A bike holds 40 km/h for a minute downhill.
+    if mode == "cycle" and sp["p90"] > 45:
         mode = "drive"
     if mode == "drive" and sp["p90"] <= 40 and sp["median"] <= 30:
         alts = ("drive", "cycle")
@@ -125,6 +123,8 @@ def _unhook(fixes: list[dict[str, Any]], mode: str, res: dict[str, Any]
         def attempt(x: int) -> dict[str, Any] | None:
             try:
                 new = match_segment(fixes[:x] + fixes[x + 1:], mode)
+            except valhalla.ValhallaDown:
+                raise
             except Exception:  # noqa: BLE001 - no better match, keep what we have
                 return None
             return new if sum(1 for a in new["anchors"] if a) >= total - 1 else None

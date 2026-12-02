@@ -8,7 +8,10 @@ from typing import Any
 from ..engine.api import ENGINE_VERSION, MODES, match_trip
 from ..engine.assemble import simplify
 from ..engine.quality import path_km
-from ..engine.trips import split_trips
+from ..engine import valhalla
+from ..engine.clean import clean
+from ..engine.stays import find_stays
+from ..engine.trips import joins, split_trips
 from . import archive
 from .db import Database, now, pack, unpack
 
@@ -60,14 +63,17 @@ def segment(db: Database, uid: int, gap_min: int, new_ts: list[int] | None = Non
 
     found: list[dict[str, Any]] = []
     if first_start is not None:
-        head = archive.window(db, uid, None, first_start - 1)
-        for t in split_trips(head, gap_s=gap, stay_s=gap):
+        # The first closed trip's fixes are context: they show where the stay before it ends.
+        head = archive.window(db, uid, None, first_start + gap)
+        for t in split_trips(head, gap_s=gap, stay_s=gap, only_to=first_start - 1):
             m = make(t)
             if m["end_ts"] < first_start - gap:
                 m["closed"] = 1
                 found.append(m)
-    tail = archive.window(db, uid, (last_closed_end + 1) if last_closed_end is not None else None, None)
-    found.extend(make(t) for t in split_trips(tail, gap_s=gap, stay_s=gap))
+    # The last closed trip's end is context: a stay that starts with its last fix is still seen whole.
+    tail = archive.window(db, uid, (last_closed_end - gap) if last_closed_end is not None else None, None)
+    found.extend(make(t) for t in split_trips(tail, gap_s=gap, stay_s=gap,
+                                              only_from=(last_closed_end + 1) if last_closed_end is not None else None))
     for chain in cut:
         span = archive.window(db, uid, chain[0]["start_ts"], chain[-1]["end_ts"])
         found.extend({**make(t), "closed": 1} for t in split_trips(span, gap_s=gap, stay_s=gap))
@@ -101,6 +107,61 @@ def segment(db: Database, uid: int, gap_min: int, new_ts: list[int] | None = Non
             c.execute("DELETE FROM trips WHERE id=?", (o["id"],))
             stats["removed"] += 1
     return stats
+
+
+def extend_edges(db: Database, uid: int, gap_min: int, dry: bool = False) -> dict[str, Any]:
+    """Give settled trips made before engine 2.12.7 the stays' edge fixes that split_trips now adds.
+
+    Closed trips are frozen, so the new rule only reaches them through this. It reads only the fixes between
+    two settled trips, as the splitter saw them: when they open with a long stay, its first fix ends the trip
+    before; when they close with one, its last fix starts the trip after (each only if it joins, as any step
+    must). Locked trips are never touched. Safe to run again: the fixes between are then the stay without its
+    edges, which no longer joins anything new."""
+    gap = gap_min * 60
+    rows = [dict(r) for r in db.all("SELECT * FROM trips WHERE user_id=? ORDER BY start_ts", (uid,))]
+    out: dict[str, Any] = {"start": 0, "end": 0, "locked": 0, "changed": []}
+
+    def edge(ts: int) -> dict[str, Any] | None:
+        got = archive.window(db, uid, ts, ts)
+        return got[0] if got else None
+
+    def moved(r: dict[str, Any], s0: int, e0: int, n: int) -> None:
+        if r["locked"]:
+            out["locked"] += 1
+            return
+        out["start"] += s0 != r["start_ts"]
+        out["end"] += e0 != r["end_ts"]
+        if r["id"] not in out["changed"]:
+            out["changed"].append(r["id"])
+        r["start_ts"], r["end_ts"], r["n_points"] = s0, e0, r["n_points"] + n
+        if not dry:
+            with db.tx() as c:
+                c.execute("UPDATE trips SET start_ts=?, end_ts=?, n_points=?, dirty=1, updated_at=? WHERE id=?",
+                          (s0, e0, r["n_points"], now(), r["id"]))
+
+    for i in range(len(rows) + 1):
+        p = rows[i - 1] if i else None
+        t = rows[i] if i < len(rows) else None
+        if (p is None or not p["closed"]) and (t is None or not t["closed"]):
+            continue
+        lo = p["end_ts"] + 1 if p else t["start_ts"] - 86400
+        hi = t["start_ts"] - 1 if t else p["end_ts"] + 86400
+        between, _ = clean(archive.window(db, uid, lo, hi))
+        if not between:
+            continue
+        last = edge(p["end_ts"]) if p is not None else None
+        first = edge(t["start_ts"]) if t is not None else None
+        # The trips' own edge fixes are in the scan: one that is already part of the stay has its edge.
+        seq = ([last] if last else []) + between + ([first] if first else [])
+        off = 1 if last else 0
+        stays = [(a, b) for a, b in find_stays(seq) if seq[b - 1]["timestamp"] - seq[a]["timestamp"] >= gap]
+        if p is not None and p["closed"] and last is not None and any(a == off for a, _ in stays) \
+                and joins(last, between[0], gap):
+            moved(p, p["start_ts"], int(between[0]["timestamp"]), 1)
+        if t is not None and t["closed"] and first is not None and any(b == off + len(between) for _, b in stays) \
+                and joins(between[-1], first, gap):
+            moved(t, int(between[-1]["timestamp"]), t["end_ts"], 1)
+    return out
 
 
 def _cut_chains(closed: list[Any], gap: int) -> list[list[Any]]:
@@ -326,9 +387,11 @@ def match(db: Database, uid: int, trip_id: int, reason: str = "auto",
                                                         "force_route": force_all, "force_gaps": force, "route_gaps": route,
                                                         "snap_recorded": snap, "match_modes": ch["match_modes"]})
     except Exception as exc:  # noqa: BLE001 - recorded on the trip and shown
+        # Valhalla not answering says nothing about the trip: it stays due, and is matched again next time.
+        down = isinstance(exc, valhalla.ValhallaDown)
         with db.tx() as c:
-            c.execute("UPDATE trips SET status='failed', dirty=0, error=?, updated_at=? WHERE id=?",
-                      (f"{type(exc).__name__}: {exc}"[:500], now(), trip_id))
+            c.execute("UPDATE trips SET status='failed', dirty=?, error=?, updated_at=? WHERE id=?",
+                      (1 if down else 0, f"{type(exc).__name__}: {exc}"[:500], now(), trip_id))
         raise
     store(db, trip, result, ov, reason)
     return result
@@ -513,12 +576,28 @@ def split_override(trip: dict[str, Any], res: dict[str, Any], ts: int) -> list[d
 
 
 def as_recorded(trip: Any) -> bool:
-    """The trip's current match leaves it exactly as recorded (a watch or bike
-    computer track): there is nothing to change in Dawarich."""
+    """The trip's current match leaves it as recorded: a watch or bike computer track with nothing to clean, or a
+    trip the engine kept for a reason (no map under it, e.g. abroad; a mode not matched): nothing in it came from
+    the map, so there is nothing to change in Dawarich. Pushing such a trip could only drop fixes and draw straight
+    filler lines (trips outside the map's coverage were pushed that way)."""
     try:
-        return bool(json.loads(trip["quality"] or "{}").get("as_recorded"))
+        q = json.loads(trip["quality"] or "{}")
     except (KeyError, TypeError, ValueError):
         return False
+    return bool(q.get("as_recorded") or q.get("kept_because"))
+
+
+MOSTLY_RECORDED = 0.95    # a result this much its own recorded GPS changed almost nothing
+
+
+def mostly_recorded(trip: Any) -> bool:
+    """The current match is 95%+ the trip's own recorded GPS: pushing it would swap Dawarich's own points for
+    copies for almost no change. Such a trip is never pushed automatically; the user's own Push still works."""
+    try:
+        q = json.loads(trip["quality"] or "{}")
+    except (KeyError, TypeError, ValueError):
+        return False
+    return not q.get("as_recorded") and float(q.get("recorded_frac") or 0.0) >= MOSTLY_RECORDED
 
 
 NO_MAP_REVIEW = 0.25   # this much of a trip with no map under it: unmatched parts are expected

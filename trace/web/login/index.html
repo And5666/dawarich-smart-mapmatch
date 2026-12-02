@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Trace</title>
+<script src="/shell/theme.js"></script>
+<link rel="stylesheet" href="/theme.css">
+<style>
+  body{display:grid;place-items:center;min-height:100vh;padding:var(--s4)}
+  .login{width:min(360px,100%);padding:var(--s5);background:var(--card);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow-1)}
+  .login h1{display:flex;align-items:center;gap:var(--s2);font:600 var(--t-lg)/1.2 var(--font-ui);margin:0 0 var(--s4)}
+  .login svg{width:26px;height:26px;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .login label{display:block;margin:0 0 6px;color:var(--text-2);font-size:var(--t-sm)}
+  .login input{width:100%;height:44px;padding:0 var(--s3);border:1px solid var(--line-strong);border-radius:var(--r-btn);background:var(--surface-1);color:var(--text);font:400 16px/1 var(--font-ui)}
+  .login input:focus{outline:2px solid var(--accent);outline-offset:1px}
+  .login .btn{width:100%;margin-top:var(--s4)}
+  .login .msg{min-height:1.4em;margin:var(--s3) 0 0;color:var(--bad);font-size:var(--t-sm)}
+</style>
+</head>
+<body>
+<main class="login">
+  <h1><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>Trace</h1>
+  <form id="f">
+    <label for="pw">Password</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button class="btn primary" type="submit">Sign in</button>
+    <p class="msg" id="msg" role="alert"></p>
+  </form>
+</main>
+<script type="module">
+const next = new URLSearchParams(location.search).get('next');
+const go = () => location.replace(next && next.startsWith('/') && !next.startsWith('//') ? next : '/');
+const msg = document.getElementById('msg');
+const st = await fetch('/api/auth/status').then(r => r.json()).catch(() => ({}));
+if (st.signed_in) go();
+if (st.mode === 'off') msg.textContent = 'Sign-in is off on this server (TRACE_AUTH=off).';
+if (st.mode === 'unset') msg.textContent = 'This server has no TRACE_PASSWORD yet: set it and restart.';
+document.getElementById('f').addEventListener('submit', async e => {
+  e.preventDefault(); msg.textContent = '';
+  const r = await fetch('/api/auth/login', { method: 'POST', headers: { 'X-Trace': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: document.getElementById('pw').value }) }).catch(() => null);
+  if (r && r.ok) return go();
+  const j = r ? await r.json().catch(() => ({})) : {};
+  msg.textContent = j.error || 'Could not reach the server.';
+});
+</script>
+</body>
+</html>

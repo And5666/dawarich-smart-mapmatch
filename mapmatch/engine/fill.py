@@ -226,7 +226,8 @@ SHORT_GAP_M = 1500.0   # below this a footpath route is an acceptable seam for a
 
 
 def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode: str,
-         strength: str = "fill", vmax: float | None = None, force: bool = False) -> dict[str, Any]:
+         strength: str = "fill", vmax: float | None = None, force: bool = False,
+         rails: bool = False) -> dict[str, Any]:
     """Geometry from a to b. a/b carry lat, lon, timestamp (snapped positions).
 
     Returns {"kind": filled|raw|straight|join, "coords": [(lat, lon), ...]} and,
@@ -246,11 +247,16 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
     typical = TYPICAL_KMH.get(mode, 30.0)
     profile = PROFILE.get(mode)
     profiles = [profile] if profile else []
-    # One-way streets and anchors on the far carriageway make short bike routes
-    # loop round the block, and a walking route follows the same streets without
-    # those restrictions. Never for a car: the walking profile will happily cut
-    # through a housing estate on footpaths, and no car goes that way. A car's
-    # route that goes round the block is the car's route (see _way_round).
+    # One-way streets and anchors on the far carriageway make short car/bike
+    # routes loop round the block. A walking route follows the same streets
+    # without those restrictions, so try it before giving up on a short gap.
+    # (2.13.0 dropped this fallback for every mode, to keep cars off footpaths.
+    # Kept in 2.13.1: without it the gap is drawn straight instead, through
+    # the houses: on a real history many rides and drives lost routed stretches
+    # (one by 1.5 km; another newly failed the sweep). A car's route that goes round the block is
+    # still kept first: see judge().)
+    if profile and profile != "pedestrian" and chord <= SHORT_GAP_M:
+        profiles.append("pedestrian")
     attempts: list[tuple[str, list[dict[str, Any]], bool]] = []
     if strength != "strict":
         for prof in profiles:
@@ -321,7 +327,9 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
         # No route goes nearly straight there. Over so short a hop the plain
         # line between the two fixes is nearer the truth than a loop.
         return {"kind": "join", "why": why, "coords": [(a["lat"], a["lon"]), (b["lat"], b["lon"])]}
-    if not mids and strength != "strict" and chord >= HOLE_M:
+    if not mids and strength != "strict" and chord >= HOLE_M and mode != "train" and not rails:
+        # (Never for a train part: a train does not leave the rails, so a hole in it is left as a
+        # gap or as kept GPS, not drawn along a road: engine 2.12.2.)
         # Two fixes far apart, nothing between them, and no route in the mode
         # this stretch was given. Before leaving a hole, try every way the
         # ground could have been covered in that time.

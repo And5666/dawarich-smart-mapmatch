@@ -1,0 +1,65 @@
+/* Trace top navigation: Dawarich's navbar (daisyUI navbar + menu-horizontal, "glass" bar from application.tailwind.css:
+   base-100 at 75 % with a 16 px blur and a 10 % base-content bottom border), written with the theme tokens.
+   Deliberate differences: 56 px tall, not 64 (more room for the map); active link uses the
+   theme's accent wash (Dawarich: btn-active grey). */
+.trace-nav{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:8px;height:56px;padding:0 12px;flex:none;box-sizing:border-box;
+  background:color-mix(in srgb,var(--surface-1) 78%,transparent);-webkit-backdrop-filter:blur(16px) saturate(1.5);backdrop-filter:blur(16px) saturate(1.5);
+  border-bottom:1px solid color-mix(in srgb,var(--text) 10%,transparent);font-family:var(--font-ui);color:var(--text);font-size:.875rem}
+.trace-nav *{box-sizing:border-box}
+.trace-nav ul{list-style:none;margin:0;padding:0}
+.trace-nav [hidden]{display:none !important}
+.trace-nav__start{display:flex;align-items:center;gap:2px;flex:1 1 0;min-width:0}
+.trace-nav__center{display:flex;justify-content:center;flex:none}
+.trace-nav__end{display:flex;align-items:center;justify-content:flex-end;gap:2px;flex:1 1 0}
+.trace-nav__icon{width:20px;height:20px;flex:none}
+.trace-nav__brand{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 10px;border-radius:var(--r-btn);color:var(--text);text-decoration:none;font-size:1.25rem;font-weight:600;letter-spacing:-.01em}
+.trace-nav__brand:hover{background:color-mix(in srgb,var(--text) 6%,transparent)}
+.trace-nav__logo{width:28px;height:28px;padding:5px;border-radius:20%;background:var(--accent);color:var(--on-accent);stroke-width:2.4}
+.trace-nav__btn{display:inline-grid;place-items:center;width:40px;height:40px;border:0;border-radius:var(--r-btn);background:none;color:color-mix(in srgb,var(--text) 80%,transparent);cursor:pointer;text-decoration:none;list-style:none}
+.trace-nav__btn:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.trace-nav__btn.is-active{background:var(--accent-wash);color:var(--accent)}
+.trace-nav summary{list-style:none;cursor:pointer;font:500 .875rem/1.2 var(--font-ui);letter-spacing:0;text-transform:none;color:inherit}   /* theme.css styles every summary as a small label */
+.trace-nav summary::-webkit-details-marker{display:none}
+/* menu-horizontal */
+.trace-nav__links{display:flex;align-items:center;gap:4px}
+.trace-nav__links > li > a,.trace-nav__links summary{display:inline-flex;align-items:center;gap:4px;height:36px;padding:0 14px;border-radius:var(--r-btn);color:color-mix(in srgb,var(--text) 82%,transparent);text-decoration:none;font-weight:500;white-space:nowrap}
+.trace-nav__links > li > a:hover,.trace-nav__links summary:hover{background:color-mix(in srgb,var(--text) 7%,transparent);color:var(--text)}
+.trace-nav__links .is-active{background:var(--accent-wash);color:var(--accent);font-weight:600}
+.trace-nav__chev{width:14px;height:14px;transition:transform .15s}
+.trace-nav details[open] > summary .trace-nav__chev{transform:rotate(180deg)}
+.trace-nav :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* dropdowns (daisyUI menu menu-sm dropdown-content, rounded-box, shadow) */
+.trace-nav__menu{position:relative}
+.trace-nav__dropdown{position:absolute;top:calc(100% + 8px);left:0;z-index:60;min-width:13rem;padding:6px;border-radius:12px;background:var(--surface-1);
+  border:1px solid color-mix(in srgb,var(--text) 10%,transparent);box-shadow:var(--shadow-2);display:flex;flex-direction:column;gap:1px}
+.trace-nav__dropdown--right{left:auto;right:0}
+.trace-nav__dropdown a,.trace-nav__dropdown button{display:flex;align-items:center;gap:10px;width:100%;min-height:36px;padding:0 12px;border:0;border-radius:8px;background:none;color:var(--text);
+  font:inherit;font-size:.875rem;text-align:left;text-decoration:none;cursor:pointer;white-space:nowrap}
+.trace-nav__dropdown a:hover,.trace-nav__dropdown button:hover{background:color-mix(in srgb,var(--text) 7%,transparent)}
+.trace-nav__dropdown a.is-active{background:var(--accent-wash);color:var(--accent);font-weight:600}
+.trace-nav__dropdown .trace-nav__icon{width:16px;height:16px;color:var(--text-2)}
+.trace-nav__label{padding:8px 12px 2px;font-size:.6875rem;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--text-3)}
+.trace-nav__sub{padding-left:22px !important}
+.trace-nav__divider{height:1px;margin:4px 6px;background:color-mix(in srgb,var(--text) 10%,transparent)}
+.trace-nav__mobile{display:none}
+/* below 1024 px Dawarich's mobile menu (xl:hidden dropdown on the left) */
+@media (max-width:1023px){
+  .trace-nav__center{display:none}
+  .trace-nav__mobile{display:block}
+  .trace-nav__theme{display:none}
+  .trace-nav__brand{font-size:1.125rem;padding:0 6px}
+  .trace-nav__dropdown--left{min-width:14rem;max-height:calc(100dvh - 140px);overflow:auto}
+}
+@media (max-width:760px){.trace-nav{height:52px;padding:0 6px}.trace-nav__logo{width:26px;height:26px}}
+/* keyboard shortcuts dialog */
+.trace-keys{padding:0;border:0;border-radius:16px;background:var(--surface-1);color:var(--text);box-shadow:var(--shadow-2);width:min(440px,calc(100vw - 32px));font-family:var(--font-ui)}
+.trace-keys::backdrop{background:rgba(0,0,0,.4)}
+.trace-keys__box{padding:8px 20px 20px}
+.trace-keys__head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0 10px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.trace-keys h2{margin:0;font-size:1.125rem;font-weight:600}
+.trace-keys dl{margin:0;display:grid;gap:2px}
+.trace-keys dl div{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 0;font-size:.875rem}
+.trace-keys dt{flex:none;display:flex;gap:4px}
+.trace-keys dd{margin:0;color:var(--text-2);text-align:right}
+.trace-keys kbd{display:inline-grid;place-items:center;min-width:24px;height:24px;padding:0 6px;border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:6px;background:var(--surface-2);font:600 .75rem/1 var(--font-ui)}
+@media (prefers-reduced-motion:reduce){.trace-nav__chev{transition:none}}

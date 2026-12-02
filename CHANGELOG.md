@@ -1,5 +1,33 @@
 # Changes
 
+## 2.13.1
+
+2.13.0 merged onto 2.12.11 (2.12.1 + 2.12.2 to 2.12.11). Each 2.13.0 rule was checked on a real history: every
+trip re-matched on a copy, before and after, judged by the sweep and by the device activities recorded alongside.
+
+- **Kept as ours: a trip runs from the stay it leaves to the stay it reaches** (2.12.7). 2.13.0 does the same thing
+  in its own way; its three tests pass on 2.12.7's code. Its 300 s / 500 m bound on the edge fix is not taken:
+  on a logger writing a fix a minute, many first and last steps are over 500 m (up to several hundred metres more).
+  2.12.7 added those edges so that Dawarich would stop drawing them as straight lines.
+- **Taken: a car's route that goes round the block is kept.** "Way round" now marks a bad anchor only on foot or by
+  bike. A car's stop is no longer reached by cutting through buildings (sweep FAIL -> ok), and an off-road stretch
+  of tens of metres disappears.
+- **Taken: when two profiles fit equally, the roads decide** (road-class tie-break). Neutral on this data.
+- **Not taken: no walking-profile fallback.** 2.13.0 removed it for every mode, bikes included. Without it a short
+  gap with no car or bike route is drawn straight through the houses: on a real history many trips lost routed
+  stretches (one lost 1.5 km of route, another newly failed the sweep). The fallback stays, after the mode's own
+  route. A car going round the block keeps its own route (above).
+- **Not taken: an over-speed interval relabels to the next mode up** (`modes._impossible_steps`, kept but not
+  called). On 1 Hz tracks single GPS intervals pass 16 / 50 km/h all the time: many trips were cut into dozens of
+  2-fix cycle/drive bits, rides and hikes with a device record gained drive, and some trips newly failed the sweep.
+- **Not taken: a road speed held for a minute, or one Doppler reading backed by the ground, proves a car**
+  (`modes.holds_driving_speed`, `device_peak_kmh`, kept but not used). On a real history the only trip it changed
+  was a mountain-bike ride whose 2.8 km descent became a drive.
+- **Not taken: the side-step rule bounded at 300 m.** On a real history it changed one trip: one stray fix
+  near a stop was kept, and the stop became a 0.7 km walk out to it.
+- Tests: 2.13.0's tests are kept, except the two for rules not taken. Those two are now tests of what happens
+  instead, plus two new ones (a fast descent stays a ride; a short car gap takes the walking route).
+
 ## 2.13.0
 
 Found by looking at one week of real trips on the map: a corner the line never
@@ -44,6 +72,137 @@ turn-round up a side road thrown away as a bad fix.
 - **When two profiles fit equally, the roads decide.** A line through a
   cycleway or a footpath is not the car's. On ordinary streets both land on the
   same roads, so this only breaks near-ties.
+
+## 2.12.11
+
+A trip's first fix (the stay's last fix, since 2.12.7) was labelled train when the walk to the station was short.
+
+- **A window cut short by the end of the fixes cannot pull a fix onto the rail.** `modes.near_rail` smooths over 5
+  fixes; at the start or end of a trip the window is only 3, so one fix off the rail followed by two on it counted as
+  on the rail. Only a full window now decides (a 3-fix walk from the stay to the platform was drawn as
+  hundreds of metres of train off the line).
+- **A slow walk is not merged into an adjacent train.** A walk run shorter than a run may be (under 4 fixes or 90 s)
+  was folded into the neighbouring train. A run that is a walk below 10 km/h now stays a walk: it is the way to or
+  from the platform.
+
+## 2.12.10
+
+Two more straight lines Dawarich drew inside pushed trips.
+
+- **A move between two stops is a move.** The way from one stop to the next was kept in the second stop's segment
+  and went out as part of the stop, so the push left the recorded fixes along it and Dawarich joined them straight
+  (280 m in one case). The seam now carries its own mode (walk, or drive when long) and is written like any moving line.
+- **No step inside a stop is longer than a jump.** A stop's fixes were tested only against its centre, so two fixes
+  76 m one side and 119 m the other each passed and Dawarich drew the 192 m between them (192 m in one case). Of two fixes of
+  one stop a jump apart, the one further out is now written at the centre too.
+
+## 2.12.9
+
+Two kinds of straight line still drawn in Dawarich where the portal shows none.
+
+- **A wide stop starts where you stood, not on the way in.** The finders for wide stops (a dwell, milling round a shop)
+  grow a stop from its first fix, and their running centre follows you in: riding into a stop, the stop began 150 to
+  200 m short of it, the last half-minute of the ride went into the stop, and the line jumped straight to the stop's
+  dot and back (seen on two trips). A wide stop's edges are now judged like any stay's (50 m of its centre, more for a
+  fix the phone was unsure of); the fixes inside keep their wider wander.
+- **A stretch of written points is one line, on the device that recorded it.** Point by point, a fix with no device fell
+  back to the trip's commonest device, so a phone walk between two bike-computer rides went on the GPX line and was drawn
+  straight across beside the phone's own; and where two loggers wrote a fix a minute side by side, the points alternated
+  between them and each line jumped 1 to 3 km. Each stretch between fixes that stay as recorded is now one line, split
+  only where another device has 3 or more fixes of its own; no device is a device like any other.
+
+## 2.12.8
+
+Valhalla was killed for running out of memory in the middle of a re-match, and the trips matched while it restarted came
+back as raw GPS with straight seams; six of them were pushed.
+
+- **Valhalla not answering is an outage, not an answer.** Refused, reset or timed-out requests raise `ValhallaDown`,
+  which no "no road fits, keep the GPS" fallback catches. The trip's match fails, its last result stays (nothing new to
+  push), and it stays due so the next run matches it again. The API answers 503.
+
+## 2.12.7
+
+Where a trip met a long stop, the step between the last moving fix and the stop was in no trip, so it was never matched
+and Dawarich drew it as a straight line. With a phone logging every second that step is a few metres; with a logger
+writing a fix a minute it was 170 to 640 m (several pushed trips).
+
+- **A trip runs from the stay it leaves to the stay it reaches.** It takes the stay's last fix at its start and the next
+  stay's first fix at its end, under the same gap and jump limits as any other step, so the way out of the door is
+  matched like the rest. Only a trip that is one by its own moving fixes gets them; they never make a trip alone.
+- **Settled trips are context when the portal splits what follows them**, so a stay that starts at a settled trip's
+  last fix is still seen whole (left out, a stay just over the limit fell under it and became the start of a trip).
+- **`trips.extend_edges`** brings trips settled before 2.12.7 to the same rule, once: only where the split of a trip's
+  surroundings is the same trip with one fix more at either end, never across a neighbouring trip, never a locked trip.
+
+## 2.12.6
+
+An hour spent wandering about a park was drawn as a made-up route between its two ends.
+
+- **Ambling is kept, not judged as scatter.** Where no path fits the fixes, the GPS is kept, unless it zigzags: a line
+  far longer than the way it went is taken for scatter and replaced by the route a walker had time for. An hour on the
+  grass is that long too, but slow even at its full length. Kept GPS that works out at under 0.6 of the stretch's usual
+  pace is now the record. A zigzag at walking pace is still scatter.
+- **A pause counts as one point** when the kept line's length is judged: the phone's jitter while you sat still is not
+  distance walked.
+
+Measured on a real history: a few holes were long enough to be judged as zigzags. The two in a park walk are now kept as
+recorded; the third, a real zigzag at walking pace, is unchanged.
+
+## 2.12.5
+
+Dawarich drew lines the portal does not show ("so many random lines all over that aren't in mapmatcher").
+
+- **Written points take the device of the fixes around them.** Dawarich draws one line per device, and every imported GPX
+  file is a device of its own. The matched points all went on the trip's commonest device, so in many pushed trips they
+  made a second line joining the few matched points of the other stretches straight across the trip.
+- **The line wins where it says where you were.** A run of recorded fixes the line passes far from at their moment was kept
+  beside the line, and Dawarich zigzagged between the two. They are now replaced, like every other fix the line covers.
+  (A stretch the line crosses in one step, coarser than the recording, still keeps the recording.)
+- **A stop's jumps are written at the stop.** A phone left still can report positions hundreds of metres out and back every
+  few seconds; kept as recorded, Dawarich drew a fan of straight lines from one place. A stop's fix more than 150 m from its
+  centre is written at the centre at the same second, so no moment is left empty.
+
+Measured on the pushed trips of a real history, drawn per device the way Dawarich draws: straight joins over 150 m
+under 5 min apart fell to a fifth; the guard passes every trip.
+
+## 2.12.4
+
+Found from the trips the push refused for speeds nobody could travel.
+
+- **The steps into and out of a stop take their time from the stop.** The phone records little while you stand still, so the
+  first fix away from a stop is often 100 m from its dot a second or two after the stop's last fix. The seam between them ran
+  at 30 to 80 km/h on foot. It now takes the time it needs at the mode's usual pace, and the stop ends (or starts) that much
+  earlier (or later), never by more than half the stop.
+- **A fast seam beside a train is more of the train.** Over 300 m (was 1.5 km) and faster than 12 km/h, the seam between a
+  train part and the walk after it is the train arriving, drawn along the rails and labelled as the train.
+- **Recorded fixes left unjoined do not stop a push.** A straight piece is two recorded fixes the matcher did not join (a GPS
+  jump, a hole); they are in Dawarich as recorded already, so the speed check judges only what the matcher made up.
+
+## 2.12.2
+
+Found by sweeping every trip against the rules and by auditing what a push had written to Dawarich.
+
+- **GPS jumps are not drawn.** Kept GPS is cut where two fixes are 1 km or more apart and the speed between them is more than
+  twice what the mode can do (a 28 km jump in 80 s abroad, where there is no map to catch it, was drawn as a straight line).
+  The cut goes to the gap filler like any other; if nothing fits it is left unconnected.
+- **One-fix spikes are dropped.** A kept fix that goes out and back (neighbours near each other, the two legs 20 m or more)
+  faster than 1.5 times the mode's top speed is not a place anyone was.
+- **A train never leaves the rails.** The first kilometre out of a station was drawn along a road inside a train part: the rails
+  found nothing, and the gap filler tried every other mode. A hole in a train part, and the seam beside one, is now left as a gap
+  (or kept GPS), never routed by foot, bike or car.
+- **Pinned times cannot make a stretch impossibly fast.** A fix that pins a time on a routed line is dropped when it would
+  make the stretch up to the next pin faster than the mode can go; time is spread by distance over the real gap.
+- **A push never replaces a trip's original points when nothing changed** (trips kept as recorded are skipped by the push itself,
+  not only by the list of what is waiting).
+- **Pushed points carry altitude, speed and battery.** A kept point takes them from the recorded fix of that moment; a matched
+  or filled point gets altitude interpolated in time between the fixes either side, the speed of its step, and the battery of the
+  nearest fix. The archive keeps `battery` (schema 12).
+- **A line nobody could travel is not pushed.** Measured over at least 10 s, a stretch faster than 25 km/h on foot, 80 by bike,
+  250 by car or 312 by train stops the push of that trip with a plain message; nothing is written.
+- **Automatic pushes leave nearly-unchanged trips alone.** A trip whose match is 95% or more its own recorded GPS and was never pushed
+  is not in the list auto push and Push all work from; Push pressed on that trip itself still works.
+- Points the portal writes carry the Wi-Fi name `mapmatch` (the `ssid`). That is a contract other tools may rely on to tell the
+  portal's points from recorded ones; it is unchanged.
 
 ## 2.12.1
 

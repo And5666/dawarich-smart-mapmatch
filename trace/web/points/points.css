@@ -1,0 +1,50 @@
+/* Trace Points page. Table layout follows Dawarich 1.23.0 (AGPL-3.0-or-later) views/points/index + the phone card rows
+   of application.tailwind.css ".points-responsive-table", re-expressed on theme tokens. */
+.pt-filter > .dw-btn{align-self:flex-end;min-height:36px}
+.pt-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}
+.pt-aside{position:sticky;top:16px}
+.pt-map{height:min(520px,calc(100dvh - 120px))}
+.pt-maplegend{margin:8px 2px 0;font-size:var(--t-xs)}
+@media (max-width:1100px){.pt-grid{grid-template-columns:1fr}.pt-aside{position:relative;top:0;order:-1}.pt-map{height:280px}}
+.pt-note{margin:0 0 14px}
+.pt-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin:0 0 4px}
+.pt-info{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:var(--t-sm)}
+.pt-per{width:auto}
+.pt-selbar{position:sticky;top:8px;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 10px;padding:8px 10px 8px 14px;border-radius:12px;
+  background:var(--card);border:1px solid var(--accent-line);box-shadow:var(--shadow-2)}
+.pt-selbar__n{font-weight:600;margin-right:4px}
+.pt-table td,.pt-table th{padding:8px 10px;font-size:var(--t-sm)}
+.pt-table thead th{font-size:var(--t-xs)}
+.pt-exb{margin-left:8px;height:20px;vertical-align:1px}
+.pt-table tr.is-excluded td:not(.ck):not([data-col=status]){color:var(--text-3)}
+.pt-table tr.is-excluded .pt-ts{text-decoration:line-through;text-decoration-color:var(--line-strong)}
+.pt-table .dw-badge .dwi{width:12px;height:12px}
+.pt-neg{color:var(--bad)}
+
+/* Export dropdown (daisyUI dropdown-end menu) */
+.dw-menu{position:relative}
+.dw-menu > summary{list-style:none}
+.dw-menu > summary::-webkit-details-marker{display:none}
+.dw-menu__list{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:200px;margin:0;padding:6px;list-style:none;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow-2)}
+.dw-menu__list a{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;color:var(--text);text-decoration:none;font-size:var(--t-sm)}
+.dw-menu__list a:hover,.dw-menu__list a:focus-visible{background:var(--surface-2)}
+.dw-menu__note{padding:6px 10px 4px;font-size:var(--t-xs);color:var(--text-3);border-top:1px solid var(--line);margin-top:4px}
+
+/* phone: Dawarich's card rows (time and selection visible without a sideways scroll) */
+@media (max-width:767px){
+  .pt-table,.pt-table tbody,.pt-table thead{display:block;width:100%}
+  .pt-table thead tr{display:flex;align-items:center;gap:8px}
+  .pt-table thead th{display:none}
+  .pt-table thead th:first-child,.pt-table thead th:nth-child(2){display:block;width:auto;background:none}
+  .pt-table thead{background:var(--surface-2)}
+  .pt-table tbody tr{display:grid;grid-template-columns:28px minmax(0,1fr) minmax(0,1fr);gap:0 4px;padding:10px 8px;border-top:1px solid var(--line)}
+  .pt-table td{border:0;padding:2px 6px;white-space:normal;text-align:left;overflow-wrap:anywhere}
+  .pt-table td.ck{grid-column:1;grid-row:1 / span 5;padding:3px 0}
+  .pt-table td[data-col=recorded]{grid-column:2 / 4;grid-row:1;font-weight:600}
+  .pt-table td[data-col=coordinates]{grid-column:2 / 4;grid-row:2;font-size:12px}
+  .pt-table td[data-l]::before{content:attr(data-l) " ";color:var(--text-3)}
+  .pt-table td[data-col=device]{grid-column:2}
+  .pt-table td[data-col=source]{grid-column:3}
+  .pt-exb{margin-left:6px}
+  .pt-table td.num{text-align:left}
+}

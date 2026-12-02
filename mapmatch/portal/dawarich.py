@@ -154,6 +154,8 @@ class Client:
                              ("altitude", "altitude")):
                 if p.get(src) is not None:
                     props[dst] = p[src]
+            if p.get("battery") is not None:
+                props["battery_level"] = round(float(p["battery"]) / 100.0, 2)   # Dawarich stores percent
             if p.get("mode"):
                 props["motion"] = [p["mode"]]
             feats.append({"type": "Feature",

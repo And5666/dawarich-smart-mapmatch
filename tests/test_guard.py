@@ -24,8 +24,15 @@ SPAN = (T0, T0 + 60 * HOUR)
 def test_what_the_portal_shows_and_the_gps_backs_is_written():
     posts = [{**FIXES[0], "ours": False}, ours("stop", T0 + 2 * HOUR),
              ours("match", T0 + 4 * HOUR), ours("match", T0 + 4 * HOUR + 1800, lon=LON0 + 0.005),
-             ours("link", T0 + 4 * HOUR - 300, lon=LON0 + 0.0005), ours("stop", T0 + 4 * HOUR - 600)]
+             ours("link", T0 + 4 * HOUR - 300, lon=LON0 + 0.0005), ours("stop", T0 + 4 * HOUR - 600),
+             ours("match", T0 + 5 * HOUR, lon=LON0 + 0.01)]
     assert check(posts, FIXES, LINE, SPAN) == []
+
+
+def test_recorded_time_left_empty_inside_a_pushed_trip_is_refused():
+    posts = [ours("match", T0 + 4 * HOUR), ours("match", T0 + 4 * HOUR + 1800, lon=LON0 + 0.005)]
+    assert "nothing written within" in check(posts, FIXES, LINE, SPAN)[0]
+    assert check(posts + [{**FIXES[2], "ours": False}], FIXES, LINE, SPAN) == [], "the fix put back fills it"
 
 
 def test_stop_points_where_nothing_was_recorded_are_refused():

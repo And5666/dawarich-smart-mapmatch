@@ -94,7 +94,15 @@ ATTRIBUTES = [
 
 
 class ValhallaError(RuntimeError):
-    pass
+    """Valhalla answered and could not do it (no road near, no route): a fact about the trace."""
+
+
+class ValhallaDown(RuntimeError):
+    """Valhalla did not answer (refused, reset, timed out: e.g. restarting after running out of memory).
+
+    Deliberately not a ValhallaError: every "no road fits, keep the GPS" fallback catches that one, and
+    an outage must not become a result (engine 2.12.8: Valhalla was killed mid re-match and the trips
+    matched meanwhile came back as raw GPS, some of them pushed). It fails the trip's match; its last result stays."""
 
 
 # The portal keeps the Valhalla address in its database (one server for every
@@ -157,7 +165,7 @@ def post(path: str, body: dict[str, Any], timeout: float = 120.0) -> dict[str, A
         else:
             raise ValhallaError(f"HTTP {exc.code}: {detail}") from exc
     except Exception as exc:  # noqa: BLE001 - network errors are not cached
-        raise ValhallaError(str(exc)) from exc
+        raise ValhallaDown(f"Valhalla did not answer: {exc}") from exc
     if cp is not None:
         cp.parent.mkdir(parents=True, exist_ok=True)
         tmp = cp.with_suffix(".tmp")

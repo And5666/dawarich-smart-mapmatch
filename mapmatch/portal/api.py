@@ -395,6 +395,8 @@ def build(app_state: Any) -> APIRouter:
             trips.match(db, uid, tid, reason, overrides)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        except valhalla.ValhallaDown as exc:
+            raise HTTPException(503, f"Valhalla: {exc}") from exc
         except valhalla.ValhallaError as exc:
             raise HTTPException(502, f"Valhalla: {exc}") from exc
         except Exception as exc:  # noqa: BLE001

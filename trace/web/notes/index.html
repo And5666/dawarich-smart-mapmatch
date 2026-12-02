@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f7fa">
+<script src="/shell/theme.js"></script>
+<title>Notes · Trace</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/lib/maplibre-gl.css">
+<link rel="stylesheet" href="/data/kit/kit.css">
+<link rel="stylesheet" href="notes.css">
+</head>
+<body>
+<main class="dwp nt" id="main">
+  <div id="head"></div>
+  <div class="nt-grid">
+    <div class="dw-map nt-map" id="map" role="region" aria-label="Map of notes"></div>
+    <section class="nt-side" id="side" aria-live="polite"></section>
+  </div>
+</main>
+<script src="/lib/pmtiles.js" onerror="void 0"></script>
+<script src="/lib/basemaps.js" onerror="void 0"></script>
+<script type="module" src="notes.js"></script>
+</body>
+</html>

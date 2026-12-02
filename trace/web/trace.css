@@ -1,0 +1,322 @@
+/* Trace: location history in Dawarich's UI. Colours come from theme.css tokens only (plus Dawarich's own track colours,
+   set in JS for MapLibre). Dawarich's stylesheets are vendored in dw/css/ (timeline feed, panel/button cluster/layer tiles);
+   this file maps their daisyUI variables onto the theme, writes the few Tailwind utilities their markup uses, lays out the
+   page, and lists every deliberate difference from Dawarich with a comment. */
+
+/* ---- daisyUI -> Trace theme (one alias block; light + dark follow theme.css) ---- */
+:root{
+  --bc:var(--text);          /* base-content */
+  --b1:var(--surface-1);     /* base-100 */
+  --b2:var(--surface-2);     /* base-200 */
+  --b3:var(--surface-3);     /* base-300 */
+  --p:var(--accent);         /* primary */
+  --pc:var(--on-accent);     /* primary-content */
+  --in:var(--accent);        /* info */
+  --su:var(--ok); --wa:var(--warn); --er:var(--bad); --erc:var(--on-accent);
+  --visit-marker:var(--c1);  /* Dawarich: #38bdf8 (sky); nearest theme token */
+  --rounded-box:var(--r-btn);
+  /* mode colours (colour-by-mode setting, legend) point at the shared chart tokens */
+  --m-walk:var(--c6); --m-cycle:var(--c1); --m-drive:var(--c2); --m-train:var(--c7); --m-flight:var(--c5);
+  --m-unknown:var(--c-neutral); --m-raw:var(--c-neutral);
+  --panel-w:400px;
+}
+
+/* ---- the Tailwind utilities Dawarich's markup uses, as plain CSS ---- */
+.sr,.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.font-semibold{font-weight:600}.font-medium{font-weight:500}
+.text-sm{font-size:.875rem;line-height:1.25rem}.text-xs{font-size:.75rem;line-height:1rem}
+.text-center{text-align:center}.flex-1{flex:1 1 0%}.min-w-0{min-width:0}.ml-auto{margin-left:auto}.mt-1{margin-top:.25rem}
+.py-6{padding-top:1.5rem;padding-bottom:1.5rem}.py-8{padding-top:2rem;padding-bottom:2rem}
+.w-3{width:.75rem}.h-3{height:.75rem}.w-4{width:1rem}.h-4{height:1rem}
+.tabular-nums{font-variant-numeric:tabular-nums}.cursor-pointer{cursor:pointer}
+.text-base-content-60{color:color-mix(in srgb,var(--bc) 60%,transparent)}
+.tl-muted{color:color-mix(in srgb,var(--bc) 60%,transparent)}
+.label-text{font-size:.875rem;color:var(--bc)}
+.divider{height:1px;background:color-mix(in srgb,var(--bc) 10%,transparent);margin:14px 0}
+/* daisyUI btn btn-ghost btn-xs / btn-square / btn-circle (renamed: theme.css owns .btn) */
+.tl-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--bc);border-radius:6px;cursor:pointer;font-weight:600;white-space:nowrap}
+.tl-btn--xs{height:24px;min-height:24px;padding:0 8px;font-size:.75rem}
+.tl-btn--sm{height:32px;min-height:32px;padding:0 12px;font-size:.875rem}
+.tl-btn--square{width:24px;padding:0}.tl-btn--circle{width:32px;padding:0;border-radius:999px}
+.tl-btn--ghost:hover:not(:disabled){background:color-mix(in srgb,var(--bc) 8%,transparent)}
+.tl-btn:disabled{opacity:.35;cursor:default}
+.tl-btn svg{width:16px;height:16px}
+
+/* ---- page ---- */
+body{overflow:hidden}
+.trace{position:relative;display:flex;flex-direction:column;height:100vh;height:100dvh;background:var(--bg);color:var(--text);font-family:var(--font-ui)}
+/* under the top navigation: the side panel and the map (Dawarich: #maps-maplibre-container) */
+.trace-body{position:relative;flex:1;min-height:0;display:flex;overflow:hidden}
+:where(.trace button){font:inherit;color:inherit}
+.trace :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.trace [hidden]{display:none !important}
+svg.w-3,svg.w-4{flex:none}
+
+/* ---- side panel: Dawarich's .map-control-panel (panel-header with close + title, one tab-content per cluster tab).
+   A flex column beside the map instead of an absolutely placed slide-in: the same look, and the map simply narrows
+   (Dawarich: margin-left on the map container). 400 px, not 480: more room for the map. ---- */
+.panel{position:relative;z-index:2;width:var(--panel-w);flex:none;display:flex;flex-direction:column;min-height:0;background:var(--b1);border-right:1px solid color-mix(in srgb,var(--bc) 10%,transparent);
+  transition:margin-left .3s cubic-bezier(.4,0,.2,1),visibility 0s}
+.panel-closed .panel{margin-left:calc(-1 * var(--panel-w) - 1px);visibility:hidden;transition:margin-left .3s cubic-bezier(.4,0,.2,1),visibility 0s .3s}
+.grab{display:none}
+.panel .panel-content{min-height:0}
+.panel .panel-header{padding:12px 16px 12px 12px;gap:6px}
+.panel .panel-title{font-size:1.0625rem}
+.panel .panel-body{padding:0;overflow:hidden;display:flex;flex-direction:column;min-height:0}
+.panel .tab-content.active{display:flex;flex-direction:column;flex:1;min-height:0}
+.panel .tab-content--pad.active{display:block;overflow-y:auto;overscroll-behavior:contain;padding:18px 20px 24px}
+/* .timeline-tab-content from the vendored CSS gives the 12 px gutter; the list scrolls, the day header sticks */
+.listwrap{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:block;gap:0;padding-top:0}
+.feed{padding-top:6px}  /* the gutter scrolls away, so sticky day headers sit flush at the top */
+.feed{min-height:100%;display:flex;flex-direction:column}
+/* layer tiles that Trace has no data for yet: greyed, with a "Soon" badge (Dawarich puts a Pro badge in the same corner) */
+.layer-tile--soon{cursor:default}
+.layer-tile--soon:hover{background-color:var(--b1)}
+.tl-soon{padding:2px 5px;border-radius:999px;background:var(--b2);color:color-mix(in srgb,var(--bc) 70%,transparent);font-size:.5625rem;font-weight:600;letter-spacing:.02em;text-transform:uppercase}
+.panel .layer-tiles{grid-template-columns:repeat(3,1fr)}
+.panel .layer-tile{min-height:72px;padding:12px 6px 8px;border-color:color-mix(in srgb,var(--bc) 10%,transparent)}
+.layer-tile:has(.layer-tile__input:disabled){opacity:.45}
+.layer-options{margin-top:18px}
+.layer-options:not(:has(.layer-options__group:not([hidden]))){display:none}
+.layer-options__group{display:grid;gap:6px}
+.set-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:22px;padding-top:14px;border-top:1px solid color-mix(in srgb,var(--bc) 10%,transparent)}
+.set-foot .set-reset{margin-top:0}
+.set-foot__link{font-size:.8125rem;font-weight:500;color:var(--accent);text-decoration:none}
+.set-foot__link:hover{text-decoration:underline}
+.set-foot__src{margin-top:10px}
+
+/* ---- the day feed: small fits on top of Dawarich's stylesheet ---- */
+.timeline-day{flex:1}
+.timeline-day > .timeline-day-header{padding-top:2px}
+.tl-datebtn{border:0;background:none;border-radius:6px;padding:3px 6px;cursor:pointer;color:var(--bc);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-datebtn:hover{background:color-mix(in srgb,var(--bc) 6%,transparent)}
+.timeline-day-action--text{width:auto;padding:0 8px;font-size:.75rem;font-weight:500}
+.timeline-day-action:disabled{opacity:.4;cursor:default;background:transparent}
+.timeline-day-modes{padding:8px .5rem 0}
+.timeline-entries{margin-top:4px}
+/* Trace difference: a mode icon before the verb (Dawarich prints the verb alone), so a cyclist's day scans at a glance */
+.journey-leg__icon{width:13px;height:13px;flex:none;color:color-mix(in srgb,var(--bc) 60%,transparent)}
+.journey-leg__part{display:inline-flex;align-items:center;gap:.25rem}
+.journey-leg__then{opacity:.6}
+.journey-leg__tag{padding:0 .4rem;border:1px solid color-mix(in srgb,var(--bc) 25%,transparent);border-radius:999px;font-size:.625rem;line-height:1.5;color:color-mix(in srgb,var(--bc) 75%,transparent)}
+.journey-leg:focus-visible{outline:2px solid var(--p);outline-offset:-2px}
+/* the selected journey gets the same tint as Dawarich's selected visit (its map line is highlighted too) */
+.timeline-entry--selected > .journey-leg{background:color-mix(in srgb,var(--p) 12%,transparent);color:color-mix(in srgb,var(--bc) 85%,transparent)}
+.visit-row.is-playing,.timeline-entry--journey.is-playing > .journey-leg{box-shadow:inset 3px 0 0 var(--now)}
+.track-info-panel{padding:0 var(--tl-pad-x) 6px calc(var(--tl-pad-x) + var(--tl-time-col) + var(--tl-col-gap) + var(--tl-rail-col) + var(--tl-col-gap))}
+.track-info-card{margin-top:0}
+.track-info-segments{margin-top:.4rem;padding-top:.3rem;border-top:1px solid color-mix(in srgb,var(--bc) 10%,transparent)}
+.track-info-segments .segment-leg{font-size:.75rem;cursor:pointer;border-radius:4px;padding:3px 4px}
+.track-info-segments .segment-leg:hover{background:color-mix(in srgb,var(--bc) 5%,transparent)}
+.segment-leg--selected{background:color-mix(in srgb,var(--p) 12%,transparent)}
+.track-info-segments .segment-leg__nums{font-size:.7rem;margin-left:auto}
+.track-info-note{font-size:.7rem;color:color-mix(in srgb,var(--bc) 66%,transparent);min-width:0}
+.track-info-replay{flex:none}
+.timeline-day-footer__note{flex:1;text-align:center;font-size:.6875rem;color:var(--tl-text-2,color-mix(in srgb,var(--bc) 66%,transparent));line-height:1.3}
+.tl-skeleton{display:grid;gap:10px;padding:12px .5rem}
+.tl-skeleton .skel{height:34px}
+.skel{background:linear-gradient(90deg,var(--b2),var(--b3),var(--b2));background-size:200% 100%;animation:sk 1.2s linear infinite;border-radius:8px}
+@keyframes sk{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.skel{animation:none}.trace *{transition:none !important}}
+
+/* ---- the range diary ---- */
+/* not sticky, as in Dawarich (a sticky range head also made headless Chrome punch a hole in the map canvas on phones) */
+.timeline-range-head{align-items:flex-start;padding-top:2px}
+.timeline-range-head .timeline-day-header__nav{margin-bottom:2px}
+.timeline-range-head__meta{padding:0 4px}
+.timeline-range-head__row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px}
+.timeline-range-head__actions{display:flex;align-items:center;gap:4px;padding-top:2px}
+.timeline-range-modes{padding:8px .5rem 6px;border-bottom:1px solid color-mix(in srgb,var(--bc) 10%,transparent)}
+/* Trace: the diary row also shows the day's mode chips (smaller), so a closed month reads at a glance */
+.timeline-diary-head__modes{flex-basis:100%;padding:2px 0 0;margin:0}
+.timeline-diary-head__modes .mode-chip{font-size:.6875rem;padding:1px 8px;gap:4px}
+.timeline-diary-head__modes .mode-chip__icon{width:11px;height:11px}
+.timeline-day--nodata .timeline-diary-head{cursor:default;opacity:.6}
+.timeline-day--nodata .timeline-diary-head:hover{background:none}
+.timeline-diary-body .timeline-entries{margin-top:2px}
+.timeline-diary-open{display:flex;justify-content:flex-end;padding:4px .5rem 0}
+.timeline-diary-head:focus-visible{outline:2px solid var(--p);outline-offset:-2px}
+
+/* ---- the map's period picker (Dawarich map-period + period-picker, vendored CSS): calendar with heat per day, legend, presets ---- */
+.map-period{left:74px}
+.map-period__button:disabled{opacity:.4;cursor:default;background:color-mix(in srgb,var(--b1) 95%,transparent)}
+.period-picker[data-open] > .map-period__button,.map-period__button[aria-expanded=true]{border-color:var(--p)}
+.map-period__button .truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.shrink-0{flex-shrink:0}
+.period-picker__panel{z-index:6;width:304px}
+.period-picker__panel[hidden]{display:none}
+.period-cal{position:relative}
+.period-picker__legend .timeline-rail__heat-legend{display:inline-flex;align-items:center;gap:3px}
+.heat-swatch{display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid color-mix(in srgb,var(--bc) 12%,transparent)}
+.heat-swatch.heat-0{background:var(--b2)}.heat-swatch.heat-1{background:var(--seq1)}.heat-swatch.heat-2{background:var(--seq2)}
+.heat-swatch.heat-3{background:var(--seq3)}.heat-swatch.heat-4{background:var(--seq4)}.heat-swatch.heat-5{background:var(--seq5)}
+/* presets: Dawarich's "btn btn-xs border border-base-300 hover:btn-ghost"; the current one is marked */
+.tl-preset{border-color:var(--b3);font-weight:500}
+.tl-preset[aria-pressed=true]{background:color-mix(in srgb,var(--p) 12%,transparent);border-color:color-mix(in srgb,var(--p) 45%,transparent);color:var(--p)}
+/* "Today: no trips yet" (Dawarich's map-empty-state pill: no data in this period · jump to the latest data) */
+.map-empty-state{position:absolute;z-index:5;top:58px;left:74px;display:inline-flex;align-items:center;gap:8px;max-width:calc(100% - 140px);padding:6px 12px;border-radius:999px;
+  background:color-mix(in srgb,var(--b1) 95%,transparent);border:1px solid color-mix(in srgb,var(--bc) 15%,transparent);box-shadow:var(--shadow-1);
+  color:color-mix(in srgb,var(--bc) 80%,transparent);font-size:.8125rem;text-decoration:none;white-space:nowrap}
+.map-empty-state:hover{background:var(--b2)}
+.map-cover{position:absolute;z-index:4;bottom:14px;left:74px;max-width:calc(100% - 140px);padding:6px 12px;border-radius:999px;background:color-mix(in srgb,var(--b1) 95%,transparent);
+  border:1px solid color-mix(in srgb,var(--bc) 15%,transparent);box-shadow:var(--shadow-1);color:color-mix(in srgb,var(--bc) 75%,transparent);font-size:.8125rem;pointer-events:none}
+.map-empty-state-action{font-weight:600;color:var(--p)}
+.map-empty-state-action::before{content:"·";margin-right:8px;color:color-mix(in srgb,var(--bc) 40%,transparent);font-weight:400}
+.cal-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.cal-head b{flex:1;text-align:center;font-size:.9375rem}
+.cal-wk,.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.cal-wk span{text-align:center;font-size:.75rem;color:var(--text-3);padding:2px 0}
+.cd{position:relative;aspect-ratio:1/.86;min-height:34px;border:1px solid transparent;border-radius:8px;background:var(--b2);color:var(--text);font:inherit;font-size:.8125rem;font-variant-numeric:tabular-nums;cursor:pointer;padding:0}
+.cd:hover{border-color:var(--line-strong)}
+.cd.out{opacity:.45}
+.cd.hot{background:var(--hb);color:var(--hf)}
+.cd.future{opacity:.3;cursor:default;background:transparent}
+.cd.today{border-color:var(--text-2);font-weight:700}
+.cd.sel{outline:2px solid var(--accent);outline-offset:-1px}
+.cal-hint{margin:8px 2px 0;font-size:.75rem;color:var(--text-3)}
+.cal-tip{position:absolute;z-index:2;pointer-events:none;padding:5px 9px;background:var(--text);color:var(--bg);border-radius:8px;font-size:.75rem;line-height:1.35;white-space:nowrap;box-shadow:var(--shadow-1)}
+.cal-tip b{display:block;font-weight:600}.cal-tip span{opacity:.8}
+.ib{display:grid;place-items:center;width:32px;height:32px;flex:none;border:1px solid var(--line);background:var(--b1);border-radius:var(--r-pill);cursor:pointer}
+.ib:hover{background:var(--b2)}
+.ib svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.chip-btn{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 10px;border:1px solid var(--line-strong);background:var(--b1);border-radius:var(--r-pill);font-size:.75rem;font-weight:500;cursor:pointer;white-space:nowrap}
+.chip-btn:hover{background:var(--b2)}
+.chip-btn.tog[aria-pressed=true]{background:var(--accent-wash);border-color:var(--accent-line);color:var(--accent)}
+
+/* ---- map ---- */
+.mapwrap{position:relative;flex:1;min-width:0;background:var(--b2)}
+#map{position:absolute;inset:0}
+.map-button-cluster__btn:disabled{opacity:.35;cursor:default}
+.map-button-cluster__btn[hidden]{display:none}
+/* legend: only when the colour carries meaning (by mode / by speed) */
+.legend{position:absolute;z-index:3;left:12px;bottom:28px;display:flex;align-items:center;gap:12px;padding:5px 12px;background:color-mix(in srgb,var(--b1) 95%,transparent);border-radius:8px;border:1px solid color-mix(in srgb,var(--bc) 15%,transparent);font-size:.75rem;color:color-mix(in srgb,var(--bc) 75%,transparent)}
+.legend:empty{display:none}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.legend i{width:14px;height:3px;border-radius:2px;background:var(--mc,var(--m-raw));flex:none}
+.legend-speed{flex-direction:column;align-items:stretch !important;gap:1px !important;width:150px}
+.legend-speed__bar{width:100% !important;height:5px !important;border-radius:3px}
+.legend-speed__ticks{display:flex !important;justify-content:space-between;font-size:.625rem;font-variant-numeric:tabular-nums}
+.legend-unit{font-size:.625rem}
+.maptoast{position:absolute;z-index:4;left:50%;bottom:28px;transform:translateX(-50%);max-width:min(440px,calc(100% - 32px));padding:6px 14px;background:var(--b1);color:var(--text-2);border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow-1);font-size:.8125rem;text-align:center}
+.maplibregl-ctrl-group{background:color-mix(in srgb,var(--b1) 95%,transparent) !important;border-radius:8px !important;box-shadow:none !important;border:1px solid color-mix(in srgb,var(--bc) 15%,transparent)}
+.maplibregl-ctrl-group button{background-color:transparent !important;width:34px !important;height:34px !important}
+.maplibregl-ctrl-group button+button{border-top-color:color-mix(in srgb,var(--bc) 10%,transparent) !important}
+:root[data-theme=dark] .maplibregl-ctrl-icon{filter:invert(1)}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme=light])) .maplibregl-ctrl-icon{filter:invert(1)}}
+.maplibregl-ctrl-attrib,.maplibregl-ctrl-scale{font-size:11px;background:color-mix(in srgb,var(--b1) 80%,transparent) !important;color:var(--text-2) !important}
+.maplibregl-ctrl-attrib a{color:var(--text-2) !important}
+.maplibregl-ctrl-scale{border-color:var(--text-3) !important}
+.map-html-label--places{font-weight:600}
+
+/* ---- places panel (Trace's own list) ---- */
+.phead{padding:12px 16px 8px;border-bottom:1px solid var(--line)}
+.psearch{display:flex;align-items:center;gap:8px;height:40px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-pill);background:var(--b1)}
+.psearch:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-wash)}
+.psearch svg{color:var(--text-3)}
+.psearch input{flex:1;min-width:0;border:0;outline:0;background:none;font:inherit;font-size:.9375rem;color:var(--text)}
+.psort{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.pcount{margin-top:8px;font-size:.75rem;color:var(--text-3);min-height:16px}
+.phead svg,#plist svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.chip-btn.sm{min-height:28px;padding:0 10px;font-size:.75rem}
+.tl{list-style:none;margin:0;padding:0;position:relative}
+#plist{padding:8px 0 24px}
+.it{position:relative;margin:0}
+.row{width:100%;display:flex;gap:12px;align-items:flex-start;text-align:left;padding:8px 10px;border:1px solid transparent;background:none;border-radius:8px;cursor:pointer}
+.row:hover{background:color-mix(in srgb,var(--bc) 5.5%,transparent)}
+.it.sel>.row{background:color-mix(in srgb,var(--p) 12%,transparent)}
+.ico{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;flex:none;background:var(--b2);color:var(--text-2)}
+#plist .it.sel .ico{background:var(--accent-wash);color:var(--accent)}
+.body{flex:1;min-width:0}
+.t1{display:flex;align-items:baseline;gap:8px;justify-content:space-between}
+.nm{font-size:.8125rem;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
+.dur{font-size:.7rem;font-weight:600;color:var(--tl-text-2,var(--text-3));white-space:nowrap;font-variant-numeric:tabular-nums}
+.t2{font-size:.6875rem;color:var(--text-3);margin-top:1px;font-variant-numeric:tabular-nums}
+.dayempty{list-style:none;margin:24px 12px;padding:24px;text-align:center;color:var(--text-2);background:var(--b2);border-radius:12px;font-size:.875rem}
+.pcard{list-style:none;margin:0 0 12px;padding:12px;border:1px solid var(--accent-line);background:var(--accent-wash);border-radius:12px}
+.pc-top{display:flex;align-items:center;gap:12px}
+.pc-top .ico{background:var(--b1);color:var(--accent)}
+.pc-title{flex:1;min-width:0;display:flex;flex-direction:column}
+.pc-title b{font-size:1.0625rem;line-height:1.25;overflow-wrap:anywhere}.pc-title span{font-size:.75rem;color:var(--text-3)}
+.pc-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:12px}
+.pc-stats .stat{background:var(--b1);border-radius:8px;padding:8px 10px}
+.pc-stats .stat b{display:block;font-size:.9375rem;font-weight:600;font-variant-numeric:tabular-nums}
+.pc-stats .stat span{font-size:.75rem;color:var(--text-3)}
+.pc-dates{margin:12px 0 0;display:grid;gap:4px;font-size:.8125rem}
+.pc-dates div{display:flex;justify-content:space-between;gap:12px}
+.pc-dates dt{color:var(--text-3)}.pc-dates dd{margin:0;font-variant-numeric:tabular-nums}
+
+/* ---- phone: bottom sheet (Dawarich overlays its panel on phones too) ---- */
+@media (max-width:760px){
+  .trace{height:100vh;height:100dvh}
+  .mapwrap{position:absolute;inset:0;z-index:1}
+  .panel{position:absolute;left:0;right:0;bottom:0;width:auto;border-right:0;border-radius:16px 16px 0 0;box-shadow:var(--shadow-2);transition:height .25s var(--ease);border-top:1px solid var(--line)}
+  .panel.s-peek{height:122px}
+  .panel.s-half{height:52%}
+  .panel.s-full{height:calc(100% - 12px)}
+  .panel.drag{transition:none}
+  .panel.s-peek .listwrap{overflow:hidden}
+  .grab{display:flex;justify-content:center;align-items:center;height:20px;width:100%;border:0;background:none;cursor:grab;touch-action:none;flex:none}
+  .grab span{width:40px;height:4px;border-radius:2px;background:var(--line-strong)}
+  .trace-body{position:relative;display:block}
+  .panel-closed .panel{margin-left:0;visibility:visible}
+  .panel .panel-header{padding:2px 12px 6px 8px}
+  .panel .panel-title{font-size:1rem}
+  .panel .tab-content--pad.active{padding:12px 16px 24px}
+  .map-period{left:64px;right:56px;max-width:none}
+  .map-period .map-period__step{display:none}
+  .map-period__all{width:36px;padding:0;justify-content:center}
+  .map-period__all span{display:none}   /* Dawarich: on a phone the arrows give way to the date (its step is a wrapper div) */
+  .period-picker{flex:1;min-width:0}
+  #period-btn{width:100%;justify-content:space-between}
+  .period-picker__panel{width:auto;left:-52px;right:-44px;max-height:calc(100vh - 230px);overflow:auto}
+  .cd{aspect-ratio:auto;min-height:36px}
+  .map-empty-state{top:56px;left:64px;max-width:calc(100% - 120px)}
+  .map-cover{top:56px;bottom:auto;left:64px;max-width:calc(100% - 120px)}
+  .legend{bottom:auto;top:56px;left:64px;right:56px;justify-content:center;flex-wrap:wrap}
+  .map-empty-state:not([hidden]) ~ .legend{top:98px}
+  .maptoast{bottom:auto;top:100px}
+  .maplibregl-ctrl-bottom-right{display:none}
+  /* a stuck sticky diary header inside the bottom sheet made Chrome leave a blank hole in the map canvas: not sticky on phones */
+  details.timeline-day[open] > .timeline-day-header--range{position:static}
+  /* same for the Day view's sticky header: on a 390 px phone the canvas went blank in a header-sized band above the sheet */
+  .timeline-day > .timeline-day-header{position:static}
+}
+.period-cal [data-act=today]{display:none}
+/* ---- All time (follow-up): the period bar's "All time" tab and the panel's all-time summary ---- */
+.map-period__all{flex:none}
+.map-period__all[aria-pressed=true]{border-color:color-mix(in srgb,var(--p) 55%,transparent);background:color-mix(in srgb,var(--p) 12%,var(--b1));color:var(--p)}
+.set-speed-note{margin:6px 0 0 26px}
+.alltime-title{padding:3px 6px;font-size:1rem;text-align:left}
+.alltime .timeline-range-head__meta{padding:0 6px}
+.alltime-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px .5rem 4px}
+.alltime-stat{min-width:0;padding:10px 12px;border-radius:10px;background:var(--b2)}
+.alltime-stat__label{display:flex;align-items:center;gap:6px;font-size:.75rem;color:color-mix(in srgb,var(--bc) 60%,transparent)}
+.alltime-stat__value{margin-top:4px;font-size:1.25rem;font-weight:600;line-height:1.2;color:var(--bc)}
+.alltime-stat__sub{margin-top:1px;font-size:.6875rem;color:color-mix(in srgb,var(--bc) 55%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.alltime-modes{padding:8px .5rem 10px;border-bottom:1px solid color-mix(in srgb,var(--bc) 10%,transparent)}
+.alltime-years{padding:4px 0 16px}
+.alltime-years__title{margin:10px .75rem 4px;font-size:.75rem;font-weight:600;letter-spacing:.02em;text-transform:none;color:color-mix(in srgb,var(--bc) 60%,transparent)}
+.alltime-year{border-bottom:1px solid color-mix(in srgb,var(--bc) 8%,transparent)}
+.alltime-year__head{list-style:none;cursor:pointer;padding:10px .75rem 12px;border-radius:8px;font-size:inherit;color:inherit;text-transform:none;letter-spacing:normal}
+.alltime-year__head::-webkit-details-marker{display:none}
+.alltime-year__head:hover{background:color-mix(in srgb,var(--bc) 4%,transparent)}
+.alltime-year__head:focus-visible{outline:2px solid var(--p);outline-offset:-2px}
+.alltime-year__top{display:flex;align-items:baseline;gap:10px}
+.alltime-year__name{font-size:1.25rem;font-weight:600;color:var(--bc)}
+.alltime-year__km{margin-left:auto;font-size:.9375rem;font-weight:600;color:var(--bc)}
+.alltime-year__chev{width:16px;height:16px;flex:none;align-self:center;color:color-mix(in srgb,var(--bc) 50%,transparent);transition:transform .2s}
+.alltime-year[open] .alltime-year__chev{transform:rotate(180deg)}
+.alltime-year__meta{margin-top:2px;font-size:.75rem;color:color-mix(in srgb,var(--bc) 60%,transparent)}
+.alltime-strip{display:flex;gap:2px;height:6px;margin-top:8px}
+.alltime-strip__bar{flex:1;border-radius:999px;background:color-mix(in srgb,var(--p) var(--w,0%),color-mix(in srgb,var(--bc) 10%,transparent))}
+.alltime-months{display:grid;gap:2px;padding:0 .5rem 10px}
+.alltime-month{display:flex;flex-direction:column;align-items:stretch;gap:2px;width:100%;padding:8px 10px;border:0;border-radius:8px;background:none;text-align:left;cursor:pointer;color:var(--bc)}
+.alltime-month:hover{background:color-mix(in srgb,var(--bc) 6%,transparent)}
+.alltime-month__row{display:flex;align-items:baseline;gap:8px}
+.alltime-month__name{font-size:.875rem;font-weight:600}
+.alltime-month__km{margin-left:auto;font-size:.8125rem;font-weight:600}
+.alltime-month__meta{font-size:.6875rem;color:color-mix(in srgb,var(--bc) 60%,transparent)}
+.alltime-month .alltime-month__modes{padding:2px 0 0}
+.alltime-month--empty{opacity:.55;cursor:default}
+.alltime-month--empty:hover{background:none}
+.alltime-month--empty .alltime-month__km{font-weight:400}   /* the presets row has Today */

@@ -1,0 +1,45 @@
+plugins { id 'com.android.application' }
+
+// Optional release signing: put keystore.properties (storeFile, storePassword, keyAlias, keyPassword) in the project root.
+def keyProps = new Properties()
+def kpFile = rootProject.file('keystore.properties')
+if (kpFile.exists()) { kpFile.withInputStream { keyProps.load(it) } }
+
+android {
+    namespace 'io.github.trace.logger'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.trace.logger'
+        minSdk 31
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+    signingConfigs {
+        release {
+            if (keyProps['storeFile']) {
+                storeFile rootProject.file(keyProps['storeFile'])
+                storePassword keyProps['storePassword']
+                keyAlias keyProps['keyAlias']
+                keyPassword keyProps['keyPassword']
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            signingConfig keyProps['storeFile'] ? signingConfigs.release : null
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { buildConfig true }
+    lint { abortOnError false; checkReleaseBuilds false }
+    dependenciesInfo { includeInApk false; includeInBundle false }
+}
+
+dependencies { testImplementation 'junit:junit:4.13.2' }

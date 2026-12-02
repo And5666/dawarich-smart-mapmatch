@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f7fa">
+<script src="/shell/theme.js"></script>
+<title>Trips · Trace</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/lib/maplibre-gl.css">
+<link rel="stylesheet" href="/insights/dwp.css">
+<link rel="stylesheet" href="trips.css">
+</head>
+<body>
+<main class="shell dwp" id="main">
+  <div id="view" aria-live="polite" aria-busy="true">
+    <div class="dwp-head"><div class="ld" style="width:180px;min-height:40px"></div></div>
+    <div class="trips-grid"><div class="ld sk" style="min-height:260px"></div><div class="ld sk" style="min-height:260px"></div><div class="ld sk" style="min-height:260px"></div></div>
+  </div>
+</main>
+<dialog class="dw-dialog" id="confirm" aria-labelledby="confirm-t">
+  <form method="dialog">
+    <h2 id="confirm-t">Delete this trip?</h2>
+    <p id="confirm-b">It disappears from your trips. Trace keeps its history, so you can undo it.</p>
+    <div class="acts"><button class="btn" value="cancel" type="submit" autofocus>Cancel</button><button class="btn danger" value="ok" type="submit">Delete trip</button></div>
+  </form>
+</dialog>
+<script src="/lib/pmtiles.js" onerror="void 0"></script>
+<script src="/lib/basemaps.js" onerror="void 0"></script>
+<script type="module" src="trips.js"></script>
+</body>
+</html>

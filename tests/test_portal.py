@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import pytest
-from conftest import track
+from conftest import offset, track
 from fake_dawarich import FakeDawarich
 
 fastapi = pytest.importorskip("fastapi")
@@ -884,3 +884,294 @@ def test_trips_only_push_touches_nothing_outside_the_trip(env, monkeypatch):
     assert client.post(f"/api/trips/{trip['id']}/revert", headers=H).status_code == 200
     assert dw.originals() == originals and not dw.ours()
     assert ids_before <= set(dw.points)
+
+
+# ---------------------------------------------------------------- 2.12.2: what a push writes
+def test_a_trip_kept_as_recorded_is_skipped_by_push_apply_itself(env):
+    """Even when asked directly (not through the pending list), nothing of an as_recorded trip is deleted or written."""
+    from mapmatch.portal import push
+    client, dw, jobs, db = env
+    dw.points.clear()
+    dw.seed(track([(5, 0.5 if k % 20 < 10 else -0.5) for k in range(400)], t0=1_700_000_000, dt=1, accuracy=None))
+    sync(client, jobs)
+    t = client.get("/api/trips").json()["trips"][0]
+    assert t["push"] == "recorded"
+    before = sorted(dw.points)
+    out = push.apply(db, jobs.cfg, 1, {t["id"]: True}, dw.transport)
+    assert out["spans"] == 0 and out["deleted"] == 0 and sorted(dw.points) == before
+
+
+def test_pushed_points_carry_altitude_speed_and_battery():
+    from mapmatch.portal.push import carry
+    fixes = [{"lat": 54.0, "lon": 2.5, "timestamp": 100 + 10 * k, "altitude": 10.0 + k, "velocity": 1.5, "battery": 80 - k}
+             for k in range(6)]
+    pts = [{"lat": 54.0, "lon": 2.5, "timestamp": 100, "kind": "recorded", "inserted": False},      # a kept fix
+           {"lat": 54.0001, "lon": 2.5, "timestamp": 115, "kind": "matched", "inserted": True},     # on the route
+           {"lat": 54.0002, "lon": 2.5, "timestamp": 400, "kind": "matched", "inserted": True}]     # past the last fix
+    carry(pts, fixes)
+    assert pts[0]["altitude"] == 10.0 and pts[0]["velocity"] == 1.5 and pts[0]["battery"] == 80
+    assert abs(pts[1]["altitude"] - 11.5) < 0.01, "interpolated by time between the fixes either side"
+    assert pts[1]["velocity"] and pts[1]["velocity"] > 0 and pts[1]["battery"] in (79, 78)
+    assert "altitude" not in pts[2] or pts[2]["altitude"] is None, "nothing invented beyond reach of a fix"
+
+
+def test_a_line_nobody_could_travel_is_not_pushed():
+    from mapmatch.portal.push import speed_problems
+    ok = [{"lat": 54.0, "lon": 2.5 + k * 0.0004, "timestamp": 100 + 10 * k, "mode": "drive"} for k in range(5)]
+    assert speed_problems(ok) == []
+    bad = ok + [{"lat": 54.0, "lon": 2.5 + 4 * 0.0004 + 0.002, "timestamp": ok[-1]["timestamp"] + 12, "mode": "walk"}]   # 130 m in 12 s on foot: 39 km/h
+    assert len(speed_problems(bad)) == 1
+    # recorded GPS is what the clock said: not the matcher's doing, so not refused here
+    rec = [{"lat": 54.0, "lon": 2.5 + k * 0.002, "timestamp": 100 + 10 * k, "mode": "walk", "kind": "recorded"} for k in range(5)]
+    assert speed_problems(rec) == []
+    assert len(speed_problems([{**p, "kind": "filled"} for p in rec])) >= 1
+    # whole-second rounding of points a second apart is not speed
+    close = [{"lat": 54.0, "lon": 2.5 + k * 0.0009, "timestamp": 100 + k + (k % 2) * 0, "mode": "drive"} for k in range(30)]
+    close[7]["timestamp"] -= 1       # 60 m in 1 s on one pair (216 km/h), 30 m/s over the stretch
+    assert speed_problems(close) == [] or all(float(x.split()[0]) < 250 for x in speed_problems(close))
+
+
+def test_battery_is_archived_and_given_back(env):
+    from mapmatch.portal import archive
+    client, dw, jobs, db = env
+    n = archive.add(db, 1, [{"lat": 54.0, "lon": 2.5, "timestamp": 1_700_000_000, "battery": 55.0, "altitude": 12.0,
+                             "velocity": 2.0, "accuracy": 5.0, "tracker_id": "x", "id": None}], "api")
+    assert n == 1
+    row = archive.window(db, 1, 1_700_000_000, 1_700_000_000)[0]
+    assert row["battery"] == 55.0 and row["altitude"] == 12.0
+
+
+def test_a_trip_that_is_nearly_all_its_own_gps_is_only_pushed_by_hand(env):
+    import json
+    from mapmatch.portal import push
+    client, dw, jobs, db = env
+    sync(client, jobs)
+    t = client.get("/api/trips").json()["trips"][0]
+    assert t["id"] in push.pending_push(db, 1)
+    q = {**t["quality"], "recorded_frac": 0.97, "as_recorded": False}
+    with db.tx() as c:
+        c.execute("UPDATE trips SET quality=? WHERE id=?", (json.dumps(q), t["id"]))
+    assert t["id"] not in push.pending_push(db, 1), "auto push and Push all leave it alone"
+    run_job(client, jobs, "push_all")
+    assert client.get(f"/api/trips/{t['id']}").json()["trip"]["pushed_version"] is None
+    assert client.post(f"/api/trips/{t['id']}/push", headers=H).status_code == 200, "the Push on that trip itself still works"
+
+
+# ---------------------------------------------------------------- 2.12.3: a push never empties recorded time
+def test_uncovered_fixes_are_the_ones_the_line_does_not_stand_in_for():
+    from mapmatch.portal.push import uncovered
+    walk = [{"lat": 54.0 + k * 0.0002, "lon": 2.5, "timestamp": 100 + 20 * k, "mode": "walk"} for k in range(10)]
+    stop = [{"lat": walk[-1]["lat"], "lon": 2.5, "timestamp": walk[-1]["timestamp"] + 60, "mode": "stay"}]
+    on = [{"lat": walk[-1]["lat"] + k * 0.0002, "lon": 2.5, "timestamp": walk[-1]["timestamp"] + 900 + 20 * k, "mode": "walk"}
+          for k in range(1, 6)]
+    stream = walk + stop + on
+    fixes = ([{"lat": p["lat"], "lon": p["lon"] + 0.00001, "timestamp": p["timestamp"] + 3} for p in walk]      # on the way
+             + [{"lat": walk[-1]["lat"], "lon": 2.5001, "timestamp": walk[-1]["timestamp"] + s} for s in (120, 400, 700)]  # in the stop
+             + [{"lat": on[-1]["lat"], "lon": 2.5, "timestamp": on[-1]["timestamp"] + 600}])                  # after the line ends
+    left = uncovered(stream, fixes)
+    assert [f["timestamp"] - walk[-1]["timestamp"] for f in left[:3]] == [120, 400, 700], "the stop's fixes stay"
+    assert left[-1]["timestamp"] == on[-1]["timestamp"] + 600, "so does a fix after the line ends"
+    assert len(left) == 4, "fixes along the walk are replaced by the line"
+    hole = [walk[0], {**walk[1], "lat": 54.05, "timestamp": walk[0]["timestamp"] + 900}]   # 5.5 km in 15 min, nothing drawn between
+    assert len(uncovered(hole, [{"lat": 54.02, "lon": 2.5, "timestamp": walk[0]["timestamp"] + 400}])) == 1
+    # a lone spike off the line is replaced, and so (2.12.5) is a run of fixes the line passes far from at their
+    # moment: kept beside the line, Dawarich zigzagged between the two. Only those inside one step of the line
+    # (coarser than the recording, nothing of the line between them) stay.
+    spike = [{"lat": walk[4]["lat"], "lon": 2.503, "timestamp": walk[4]["timestamp"] + 5}]
+    assert uncovered(walk, spike) == []
+    loop = [{"lat": walk[3]["lat"], "lon": 2.5 + 0.0015 * (1 + k % 3), "timestamp": walk[3]["timestamp"] + 2 + 3 * k} for k in range(6)]
+    assert [f["timestamp"] - walk[3]["timestamp"] for f in uncovered(walk, loop)] == [8, 11, 14]
+    # one straight step of the line standing in for a detailed recording leaves the recording
+    coarse = [walk[0], walk[-1]]
+    dense = [{"lat": walk[0]["lat"] + k * 0.00005, "lon": 2.5, "timestamp": walk[0]["timestamp"] + 5 * k} for k in range(1, 30)]
+    assert len(uncovered(coarse, dense)) == len(dense) - 1, "all but the fix 5 s from the step's start (at its end)"
+
+
+def test_kept_gps_in_the_line_is_the_recorded_fix_itself():
+    from mapmatch.portal.push import same_as_recorded
+    fixes = [{"lat": 54.0 + k * 0.0002, "lon": 2.5, "timestamp": 100 + 5 * k} for k in range(4)]
+    stream = [{**fixes[0], "kind": "recorded"}, {**fixes[1], "kind": "raw"}, {**fixes[2], "kind": "matched"},
+              {**fixes[3], "lat": fixes[3]["lat"] + 0.0001, "kind": "recorded"}]
+    assert [p["timestamp"] for p in same_as_recorded(stream, fixes)] == [100, 105]
+
+
+def test_a_push_leaves_the_fixes_its_line_does_not_cover_untouched(env, monkeypatch):
+    """When the matched line says nothing for part of a trip (a stop drawn as one dot, a hole left
+    unconnected), the recorded fixes there keep their own Dawarich rows; the rest make way for the line.
+    The guard refuses a write that would leave recorded time with nothing near it."""
+    from mapmatch.portal import push
+    client, dw, jobs, db = env
+    sync(client, jobs)
+    real_apply, real_dense = push.apply, push.densify
+
+    def trips_only(db_, cfg, *a, **k):
+        object.__setattr__(cfg, "push_trips_only", True)
+        return real_apply(db_, cfg, *a, **k)
+
+    def holed(pts, *a, **k):
+        out = real_dense(pts, *a, **k)
+        n = len(out)
+        return out[: n // 3] + out[2 * n // 3:]          # the middle third of the line is missing
+    monkeypatch.setattr(push, "apply", trips_only)
+    monkeypatch.setattr(push, "densify", holed)
+    trip = client.get("/api/trips").json()["trips"][-1]
+    rows = {i: p for i, p in dw.points.items() if trip["start"] <= p["timestamp"] <= trip["end"]}
+    assert client.post(f"/api/trips/{trip['id']}/push", headers=H).status_code == 200
+    kept = [i for i in rows if i in dw.points]
+    assert kept, "fixes in the hole keep their own rows"
+    assert len(kept) < len(rows), "fixes under the line make way for it"
+    times = sorted(p["timestamp"] for p in dw.points.values())
+    import bisect
+    for p in rows.values():
+        k = bisect.bisect_left(times, p["timestamp"] - 120)
+        assert k < len(times) and times[k] <= p["timestamp"] + 120, "no recorded moment is left empty"
+    # and the guard has the last word: a line with a hole and nothing put back is refused
+    monkeypatch.setattr(push, "uncovered", lambda stream, fixes: [])
+    monkeypatch.setattr(push, "densify", lambda pts, *a, **k: real_dense(pts, *a, **k)[:8])   # the line stops early
+    assert client.post(f"/api/trips/{trip['id']}/revert", headers=H).status_code == 200
+    before = sorted(dw.points.items())
+    r = client.post(f"/api/trips/{trip['id']}/push", headers=H)
+    assert r.status_code == 400 and "nothing written within" in r.text
+    assert sorted(dw.points.items()) == before
+
+
+def test_a_trip_the_engine_kept_for_a_reason_is_never_pushed():
+    import json
+    from mapmatch.portal import trips
+    for why in ("no_map", "modes", "detailed"):
+        assert trips.as_recorded({"quality": json.dumps({"as_recorded": False, "kept_because": why})}), why
+    assert not trips.as_recorded({"quality": json.dumps({"recorded_frac": 0.4})})
+
+
+# ---------------------------------------------------------------- 2.12.5: Dawarich draws what the portal shows
+def test_written_points_take_the_device_of_the_fixes_around_them():
+    """Dawarich draws one line per device; matched points all on the trip's commonest device drew a second line."""
+    from mapmatch.portal.push import own_device
+    fixes = [{"timestamp": 100 + 10 * k, "tracker_id": "gpx-a" if k < 5 else "gpx-b"} for k in range(10)]
+    pts = [{"timestamp": t, "tracker": "gpx-a"} for t in (101, 139, 151, 190, 400)]
+    own_device(pts, fixes)
+    assert [p["tracker"] for p in pts] == ["gpx-a", "gpx-a", "gpx-b", "gpx-b", "gpx-b"]
+
+
+def test_a_stretch_of_written_points_is_one_line_on_the_device_that_recorded_it():
+    """2.12.9: a phone walk (no device) between two GPX rides went on the GPX device and that line was
+    drawn straight across the walk. Two loggers a fix a minute side by side; point by point the line
+    alternated between them and each device's line jumped 1-3 km."""
+    from mapmatch.portal.push import own_device
+    # GPX ride, phone walk with no device, GPX ride; the GPX fixes either side stay as recorded
+    fixes = [{"timestamp": 100 + 10 * k, "tracker_id": "gpx-a" if k < 3 or k > 8 else None} for k in range(12)]
+    pts = [{"timestamp": t, "tracker": "gpx-a"} for t in range(131, 180, 4)]
+    own_device(pts, fixes, stay=[120, 190])
+    assert {p["tracker"] for p in pts} == {""}
+    # phone (no device) a fix a minute, with an import writing one now and then in between: one line
+    fixes = [{"timestamp": 60 * k, "tracker_id": "import" if k in (4, 9) else ""} for k in range(15)]
+    pts = [{"timestamp": t, "tracker": "x"} for t in range(5, 840, 10)]
+    own_device(pts, fixes)
+    assert {p["tracker"] for p in pts} == {""}
+
+
+def test_a_stops_jumps_are_written_at_the_stop():
+    """A phone left still reported positions 600 m out and back every 22 s; Dawarich drew a fan of lines."""
+    from mapmatch.portal.push import stop_jumps
+    pts = [{"mode": "cycle", "pieces": [{"kind": "recorded", "coords": [[54.01, 2.5, 900, 1], [54.0, 2.5, 1000, 0]]}]},
+           {"mode": "stay", "pieces": [{"kind": "stay", "coords": [[54.0, 2.5, 1000, 1], [54.0, 2.5, 2000, 1]]}]}]
+    kept = [{"lat": 54.0 + (0.0054 if k % 2 else 0.0002), "lon": 2.5, "timestamp": 1000 + 22 * k, "tracker_id": "p", "accuracy": 20.0}
+            for k in range(10)] + [{"lat": 54.02, "lon": 2.5, "timestamp": 2500, "tracker_id": "p"}]
+    keep, put = stop_jumps(kept, pts)
+    assert len(put) == 5 and all(p["lat"] == 54.0 and p["src"] == "match" and p["tracker"] == "p" for p in put)
+    assert sorted(p["timestamp"] for p in put) == [1022, 1066, 1110, 1154, 1198], "every moment still has a point"
+    assert len(keep) == 6 and keep[-1]["timestamp"] == 2500, "fixes near the stop, and outside it, stay as recorded"
+
+
+
+def test_no_step_inside_a_stop_is_longer_than_a_jump():
+    """Engine 2.12.10: fixes of one stop 76 m north and 119 m south of its centre each passed the
+    150 m test, and Dawarich drew the 192 m between them. Of two fixes a jump apart, the one further out
+    is written at the centre."""
+    from mapmatch.portal.push import stop_jumps
+    from mapmatch.engine.geo import haversine
+    segs = [{"mode": "stay", "pieces": [{"kind": "stay", "coords": [[54.0, 2.5, 1000, 1], [54.0, 2.5, 2000, 1]]}]}]
+    lats = [54.0 + m / 111_195 for m in (0, 76, -119, 0, -119, 76, 0)]   # metres north of the centre
+    kept = [{"lat": la, "lon": 2.5, "timestamp": 1000 + 22 * k, "tracker_id": "p"} for k, la in enumerate(lats)]
+    keep, put = stop_jumps(kept, segs)
+    drawn = sorted([(f["timestamp"], f["lat"]) for f in keep] + [(p["timestamp"], p["lat"]) for p in put])
+    assert len(drawn) == len(kept), "every moment still has a point"
+    steps = [haversine(a[1], 2.5, b[1], 2.5) for a, b in zip(drawn, drawn[1:])]
+    assert max(steps) <= 150.0, steps
+    assert [p["timestamp"] for p in put] == [1044, 1088], "of each pair the fix further out moves, before or after"
+    # a stop that wanders within reach is left as recorded
+    calm = [{"lat": 54.0 + 0.0004 * (k % 3 - 1), "lon": 2.5, "timestamp": 1000 + 22 * k, "tracker_id": "p"} for k in range(9)]
+    assert stop_jumps(calm, segs)[1] == []
+
+
+def test_a_trip_after_a_settled_one_starts_at_the_stays_last_fix(env):
+    """segment() re-splits what follows the last settled trip with that trip's end as context (2.12.7)."""
+    from mapmatch.portal import trips
+    client, dw, jobs, db = env
+    t0 = 1_700_000_000
+    a = track([(1000, 0)] * 10, t0=t0, dt=60)
+    there = offset(a[-1]["lat"], a[-1]["lon"], 400, 0)
+    stay = track([(0, 0)] * 30, start=there, t0=a[-1]["timestamp"] + 60, dt=60)
+    b = track([(1000, 0)] * 10, start=offset(there[0], there[1], 300, 0), t0=stay[-1]["timestamp"] + 60, dt=60)
+    dw.points.clear()
+    dw.seed(a + stay + b)
+    run_job(client, jobs, "sync")
+    rows = db.all("SELECT * FROM trips ORDER BY start_ts")
+    assert [(r["start_ts"], r["end_ts"]) for r in rows] == [(a[0]["timestamp"], stay[0]["timestamp"]),
+                                                          (stay[-1]["timestamp"], b[-1]["timestamp"])]
+    with db.tx() as c:                                   # the second trip is found again from the tail alone
+        c.execute("DELETE FROM trips WHERE id=?", (rows[1]["id"],))
+    trips.segment(db, rows[0]["user_id"], 30)
+    again = db.all("SELECT * FROM trips ORDER BY start_ts")
+    assert [(r["start_ts"], r["end_ts"]) for r in again] == [(r["start_ts"], r["end_ts"]) for r in rows]
+
+
+def test_settled_trips_get_the_stays_edge_fixes_once(env):
+    """extend_edges brings trips settled before 2.12.7 to what split_trips makes now; a second run changes nothing."""
+    from mapmatch.portal import trips
+    client, dw, jobs, db = env
+    t0 = 1_700_000_000
+    a = track([(1000, 0)] * 10, t0=t0, dt=60)
+    there = offset(a[-1]["lat"], a[-1]["lon"], 400, 0)
+    stay = track([(0, 0)] * 40, start=there, t0=a[-1]["timestamp"] + 60, dt=60)
+    b = track([(1000, 0)] * 10, start=offset(there[0], there[1], 300, 0), t0=stay[-1]["timestamp"] + 60, dt=60)
+    dw.points.clear()
+    dw.seed(a + stay + b)
+    run_job(client, jobs, "sync")
+    rows = db.all("SELECT * FROM trips ORDER BY start_ts")
+    want = [(r["start_ts"], r["end_ts"], r["n_points"]) for r in rows]
+    with db.tx() as c:                                   # as the old splitter left them
+        c.execute("UPDATE trips SET end_ts=?, n_points=n_points-1, dirty=0 WHERE id=?", (a[-1]["timestamp"], rows[0]["id"]))
+        c.execute("UPDATE trips SET start_ts=?, n_points=n_points-1, dirty=0, locked=1 WHERE id=?", (b[0]["timestamp"], rows[1]["id"]))
+    uid = rows[0]["user_id"]
+    out = trips.extend_edges(db, uid, 30)
+    assert out["end"] == 1 and out["start"] == 0 and out["locked"] == 1, "a locked trip is never touched"
+    assert trips.extend_edges(db, uid, 30)["end"] == 0, "a second run takes no further fix"
+    with db.tx() as c:
+        c.execute("UPDATE trips SET locked=0 WHERE id=?", (rows[1]["id"],))
+    out = trips.extend_edges(db, uid, 30)
+    assert out["start"] == 1 and out["end"] == 0
+    got = db.all("SELECT * FROM trips ORDER BY start_ts")
+    assert [(r["start_ts"], r["end_ts"], r["n_points"]) for r in got] == want and all(r["dirty"] for r in got)
+    assert trips.extend_edges(db, uid, 30)["changed"] == []
+
+
+def test_a_match_while_valhalla_is_down_keeps_the_last_result_and_stays_due(env, monkeypatch):
+    from mapmatch.engine import valhalla
+    from mapmatch.portal import trips
+    client, dw, jobs, db = env
+    sync(client, jobs)
+    row = db.one("SELECT * FROM trips ORDER BY id LIMIT 1")
+    tid, uid, before = row["id"], row["user_id"], row["result_version"]
+    assert before
+
+    def down(path, body, timeout=120.0):
+        raise valhalla.ValhallaDown("Valhalla did not answer: connection refused")
+    monkeypatch.setattr(valhalla, "post", down)
+    with pytest.raises(valhalla.ValhallaDown):
+        trips.match(db, uid, tid, "test")
+    after = db.one("SELECT * FROM trips WHERE id=?", (tid,))
+    assert after["result_version"] == before, "no result is made from an outage"
+    assert after["dirty"] == 1 and "did not answer" in after["error"], "it is matched again next time"
+    r = client.post(f"/api/trips/{tid}/recalculate", headers=H)
+    assert r.status_code == 503

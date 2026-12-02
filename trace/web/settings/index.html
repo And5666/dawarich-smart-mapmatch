@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f7fa">
+<script src="/shell/theme.js"></script>
+<title>Settings · Trace</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="../shell/nav.css">
+<link rel="stylesheet" href="settings.css">
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<main class="tset" id="tset">
+  <div class="tset__wrap">
+    <header class="tset__head">
+      <h1>Settings</h1>
+      <p class="tset__src" id="tset-src" role="status"></p>
+    </header>
+    <nav class="tset__tabs" aria-label="Settings sections">
+      <label class="tset__select-wrap"><span class="sr-only">Section</span><select class="tl-select" id="tset-select"></select></label>
+      <div class="tset__tablist" role="tablist" id="tset-tabs"></div>
+    </nav>
+    <div id="tset-panels"></div>
+  </div>
+</main>
+<script type="module" src="page.js"></script>
+</body>
+</html>

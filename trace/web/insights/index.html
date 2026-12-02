@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f7fa">
+<script src="/shell/theme.js"></script>
+<title>Insights · Trace</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="dwp.css">
+<link rel="stylesheet" href="insights.css">
+</head>
+<body>
+<main class="shell dwp" id="main">
+  <header class="dwp-head">
+    <div class="dwp-head__t">
+      <div class="row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="ic24" aria-hidden="true"><path d="m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z"/><circle cx="12" cy="12" r="10"/></svg><h1>Insights</h1></div>
+      <p class="sub">Your movement and travel, year by year</p>
+    </div>
+    <div class="dwp-head__a" id="head-actions"></div>
+  </header>
+  <nav class="dwp-period" id="years" aria-label="Year"></nav>
+  <div id="content" aria-live="polite" aria-busy="true">
+    <div class="ins-stats"><div class="ld sk"></div><div class="ld sk"></div><div class="ld sk"></div><div class="ld sk"></div><div class="ld sk"></div><div class="ld sk"></div></div>
+    <div class="ld sk" style="min-height:260px;margin-bottom:24px"></div>
+    <div class="ld sk" style="min-height:220px"></div>
+  </div>
+</main>
+<script type="module" src="insights.js"></script>
+</body>
+</html>

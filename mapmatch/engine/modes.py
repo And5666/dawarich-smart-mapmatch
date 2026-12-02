@@ -21,6 +21,8 @@ SWITCH_COST = 6.0
 MIN_RUN_S = 90
 MIN_RUN_FIXES = 4
 RAIL_NEAR_M = 40.0
+# A walk run slower than this next to a train is the way to or from the platform; it is never folded into the train.
+SLOW_WALK_KMH = 10.0
 VMAX_KMH = {"walk": 16.0, "cycle": 50.0, "drive": 200.0, "train": 260.0}
 # Evidence is counted per half-minute, not per fix: a phone logging every 30 s
 # and a bike computer logging every second must need the same stretch of
@@ -121,7 +123,9 @@ def near_rail(fixes: list[dict[str, Any]]) -> list[bool]:
     out = []
     for i in range(len(hits)):
         w = hits[max(0, i - 2): i + 3]
-        out.append(hits[i] or sum(w) * 2 > len(w))
+        # A window cut short by the end of the fixes is not enough to pull a fix onto the rail: the first fix
+        # of a trip (the stay's last fix, 2.12.7) is a walk to the platform, not a train.
+        out.append(hits[i] or (len(w) == 5 and sum(w) * 2 > len(w)))
     return out
 
 
@@ -362,6 +366,8 @@ def _merge_short(fixes: list[dict[str, Any]], labels: list[str], forced: list[bo
                     nm, ni, nj = rs[kk]
                     if fast > VMAX_KMH.get(nm, 200.0):
                         continue
+                    if nm == "train" and m == "walk" and fast < SLOW_WALK_KMH:
+                        continue          # a slow walk is the way to the platform, not part of the ride
                     cands.append((fixes[nj - 1]["timestamp"] - fixes[ni]["timestamp"], nm))
             if not cands:
                 continue
@@ -462,9 +468,10 @@ def label(fixes: list[dict[str, Any]], overrides: list[dict[str, Any]] | None = 
     _one_vehicle(fixes, labels, held)
     # Judged over the whole walk, pauses included, not leg by leg.
     _fast_walks_are_rides(fixes, speeds(fixes) if n else [], labels, forced)
-    # A stretch no walk or ride could have covered is not a walk or a ride,
-    # whatever the speeds either side of it averaged to.
-    _impossible_steps(fixes, labels, held)
+    # (2.13.0 relabelled every interval faster than the label's limit to the next mode up here,
+    # `_impossible_steps`. Not called since 2.13.1: on 1 Hz phone and bike-computer tracks single
+    # GPS intervals pass 16 / 50 km/h all the time, and on a real history many trips were cut into dozens of
+    # 2-fix drive and cycle bits, rides with a device record gained drive, and some trips newly failed the sweep.)
     # Each override is its own run, so a split segment keeps both halves even
     # while they share a mode.
     # A train run that contains such a hole is one ride: keep it one segment.
@@ -516,6 +523,8 @@ def summary_speed(fixes: list[dict[str, Any]]) -> dict[str, float]:
     return {"median": v[len(v) // 2], "p90": v[min(len(v) - 1, int(math.ceil(len(v) * 0.9)) - 1)]}
 
 
+# The three helpers below and _impossible_steps come from 2.13.0 and keep its unit tests, but since
+# 2.13.1 nothing decides a mode with them (see api._choose_road and the end of label()).
 # A car holds a road speed for minutes; a bike only passes it on a descent, for
 # seconds. That is a length of time above a speed, not a share of samples, so it
 # holds at any sampling rate: a fix every half minute is enough to see a car

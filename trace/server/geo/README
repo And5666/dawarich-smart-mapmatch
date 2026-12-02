@@ -1,0 +1,11 @@
+Offline reverse-geocoding data for Trace (insights, trip names, stay names when no Photon is set). Nothing is
+fetched at runtime.
+
+countries.json.gz  Natural Earth admin-0 countries, 1:50m (public domain, https://www.naturalearthdata.com/), borders
+                   simplified to ~1 km (Douglas-Peucker 0.01 deg) and rounded to 3 decimals. Fields: code (ISO 3166-1
+                   alpha-2), name, polys (GeoJSON-style polygons: [outer ring, holes...] of [lon, lat]).
+cities.csv.gz      GeoNames cities15000 (every place with population >= 15000), https://www.geonames.org/ ,
+                   licence Creative Commons Attribution 4.0 (CC-BY 4.0): data (c) GeoNames,
+                   https://creativecommons.org/licenses/by/4.0/
+                   Columns kept: name, country (ISO code), lat, lon, population.
+build_geo.py       The shrink script (plain json/csv/zipfile only), to rebuild from fresh downloads.

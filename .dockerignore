@@ -4,3 +4,8 @@
 !data/rail_shapes.json.gz
 !data/rail_stations.json.gz
 **/__pycache__
+# Trace (trace/Dockerfile builds from the repository root)
+!trace/server/
+!trace/web/
+trace/web/**/*.md
+trace/web/tools/

@@ -5,9 +5,9 @@ import math
 from typing import Any
 
 from . import ground, valhalla
-from .fill import END_SNAP_M, PROFILE, TRAIL_DEV_M, TRAIL_MODES, TYPICAL_KMH, VMAX_KMH, fill, max_deviation
+from .fill import END_SNAP_M, PROFILE, RAIL_FILL_MIN_M, TRAIL_DEV_M, TRAIL_MODES, TYPICAL_KMH, VMAX_KMH, fill, max_deviation
 from .geo import dist_point_segment, haversine, point_at, project_arc, subline
-from .stays import centroid
+from .stays import centroid, find_stays
 from .valhalla import unreported
 
 SIMPLIFY_M = 2.0
@@ -132,7 +132,7 @@ UNSURE_ACC_M = 25.0    # a reported accuracy this poor: the fix is not drawn thr
 
 
 def timed(coords: list[tuple[float, float]], ta: float, tb: float,
-          via: list[dict[str, Any]] | None = None) -> list[list[float]]:
+          via: list[dict[str, Any]] | None = None, vmax_kmh: float | None = None) -> list[list[float]]:
     """[[lat, lon, ts, is_fix]]: ends are fixes, the rest interpolated by distance.
 
     `via` are the fixes recorded along the way. Where the line passes one, its
@@ -153,6 +153,19 @@ def timed(coords: list[tuple[float, float]], ta: float, tb: float,
             if d <= VIA_REACH_M and knots[-1][0] < arc < total and knots[-1][1] < p["timestamp"] < tb:
                 knots.append((arc, float(p["timestamp"])))
     knots.append((total, float(tb)))
+    if vmax_kmh and total > 0 and len(knots) > 2:
+        # Time is spread by distance over the real time gap. A fix that pins a time
+        # on the line may not make any stretch between two pins faster than the mode
+        # can go: a pin that does is dropped, and the time is spread over a longer stretch.
+        lim = vmax_kmh / 3.6
+        k = 1
+        while k < len(knots):
+            (a0, t0), (a1, t1) = knots[k - 1], knots[k]
+            if a1 > a0 and (t1 - t0 <= 0 or (a1 - a0) / (t1 - t0) > lim) and len(knots) > 2:
+                del knots[k if k < len(knots) - 1 else k - 1]
+                k = max(1, k - 1)
+            else:
+                k += 1
 
     def when(arc: float) -> float:
         for (a0, t0), (a1, t1) in zip(knots, knots[1:]):
@@ -184,6 +197,8 @@ def _fixpt(p: dict[str, Any], lat: float | None = None, lon: float | None = None
 
 CALM_OVER = 1.3        # kept GPS may ask for this many times the usual pace of its stretch
 TORTUOUS = 1.3         # kept GPS this many times as long as it is far (plus 30 m) is scatter
+AMBLE = 0.6            # ...unless walking it takes this share of the stretch's usual pace or less
+TRAIN_SEAM_KMH = 12.0  # a seam next to a train faster than this (and over RAIL_FILL_MIN_M) is still the train
 STOP_SEAM_M = 150.0    # the seam between a stop's dot and the trip either side of it
 BLOCK_MIN_M = 25.0     # a straight step this long is checked against water and buildings
 INDOOR_RUN_S = 20      # kept GPS this long under one roof is drift, or a shop: not part of the line
@@ -228,9 +243,27 @@ def calm(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], pace:
     return pts[1:-1]
 
 
+def paused(line: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """The line's positions with each pause (a find_stays run) as one point, its centre.
+
+    A walk with rests in it is long beside the way it went only by the wander of
+    the phone while you sat still: an hour on the grass is metres of jitter every
+    minute. Judged as a zigzag, a real hour of walking about was thrown away and
+    replaced by a route between its two ends."""
+    out: list[tuple[float, float]] = []
+    i = 0
+    for c, d in find_stays(line):
+        out += [(p["lat"], p["lon"]) for p in line[i:c]]
+        out.append(centroid(line[c:d]))
+        i = d
+    out += [(p["lat"], p["lon"]) for p in line[i:]]
+    return out
+
+
 def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode: str,
             strength: str, n_in: int, vmax: float | None = None,
-            keep: Any = None, force: Any = None, pace: float | None = None, direct: bool = False) -> dict[str, Any]:
+            keep: Any = None, force: Any = None, pace: float | None = None, direct: bool = False,
+            rails: bool = False) -> dict[str, Any]:
     # keep(t0, t1) says whether this particular hole must stay as recorded, even
     # when the trip is otherwise happy to route across gaps. force(t0, t1) is the
     # explicit "route it anyway": the plausibility gate lets it through. It may
@@ -241,7 +274,7 @@ def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mo
     gate = choice is True or choice == "gate"
     # direct: across a car park, where every route follows the aisles: no route is tried.
     direct = direct and not forced and not choice and strength != "strict"
-    f = fill(a, mids, b, mode, "strict" if forced or direct else "fill" if choice else strength, vmax, gate)
+    f = fill(a, mids, b, mode, "strict" if forced or direct else "fill" if choice else strength, vmax, gate, rails)
     if f["kind"] == "raw":
         # GPS kept because no path fits it. Kept means the fixes the phone was sure of:
         # one it rated 25 m or worse, between two positions that are on the map, is
@@ -259,13 +292,18 @@ def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mo
                 sure = calm(a, sure, b, pace)
             line = [a, *sure, b]
             chord = haversine(a["lat"], a["lon"], b["lat"], b["lon"])
-            path = length_m([(p["lat"], p["lon"]) for p in line])
+            path = length_m(paused(line) if mode in ("walk", "cycle") else [(p["lat"], p["lon"]) for p in line])
             through = slow and any(haversine(p["lat"], p["lon"], q["lat"], q["lon"]) >= BLOCK_MIN_M
                                    and ground.blocked(p["lat"], p["lon"], q["lat"], q["lon"]) for p, q in zip(line, line[1:]))
             pace = pace or TYPICAL_KMH.get(mode, 5.0)
-            if through or (sure and path > TORTUOUS * chord + 30.0) or len(sure) < len(mids):
+            dt = b["timestamp"] - a["timestamp"]
+            # Long beside the way it went, yet slow even at that length: an hour on the
+            # grass with a few steps now and then. Ambling is the record, not scatter.
+            ambling = dt > 0 and path / dt * 3.6 < AMBLE * pace
+            zigzag = sure and path > TORTUOUS * chord + 30.0 and not ambling
+            if through or zigzag or len(sure) < len(mids):
                 scatter = True
-            if through or (sure and path > TORTUOUS * chord + 30.0):
+            if through or zigzag:
                 # Still a zigzag: scatter round a walk the map could not follow, not a walk
                 # off the paths (that is as long as it is far). The fixes are no guide,
                 # so the way there is the path a walker had time for, or failing that
@@ -287,7 +325,7 @@ def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mo
         if scatter:
             pc["scatter"] = True      # fixes in here were set aside as scatter: the line is not judged by them
     else:
-        pc = _piece(f["kind"], timed(f["coords"], a["timestamp"], b["timestamp"], mids), n_in)
+        pc = _piece(f["kind"], timed(f["coords"], a["timestamp"], b["timestamp"], mids, VMAX_KMH.get(mode)), n_in)
         if f.get("via"):
             pc["via"] = f["via"]          # routed as another mode than the stretch it is in
     if f.get("why"):
@@ -346,7 +384,8 @@ def road_pieces(fixes: list[dict[str, Any]], mode: str, m: dict[str, Any],
     # and from the platform, and gaps inside it are filled on foot or not at all.
     edge_mode = "walk" if mode == "train" else mode
     if A[0] > 0:
-        out.append(_filled(_fixpt(fixes[0]), fixes[1:A[0]], snapped(A[0]), edge_mode, strength, A[0], vmax, keep, force, pace))
+        out.append(_filled(_fixpt(fixes[0]), fixes[1:A[0]], snapped(A[0]), edge_mode, strength, A[0], vmax, keep, force, pace,
+                           rails=mode == "train"))
     for k1, k2 in zip(A, A[1:]):
         a1, a2 = anchors[k1], anchors[k2]
         ok = False
@@ -378,7 +417,7 @@ def road_pieces(fixes: list[dict[str, Any]], mode: str, m: dict[str, Any],
                                direct=aisle and mode in ("walk", "cycle")))
     if A[-1] < n - 1:
         out.append(_filled(snapped(A[-1]), fixes[A[-1] + 1:-1], _fixpt(fixes[-1]), edge_mode, strength,
-                           n - 1 - A[-1], vmax, keep, force, pace))
+                           n - 1 - A[-1], vmax, keep, force, pace, rails=mode == "train"))
     out = merge_pieces(out)
     # In a phone track a fix without an accuracy is suspect; in a GPX-style
     # track (no accuracies at all) it is simply not reported.
@@ -535,6 +574,48 @@ def _end(seg: dict[str, Any], first: bool) -> dict[str, Any]:
     return {"lat": c[0], "lon": c[1], "timestamp": c[2]}
 
 
+STOP_SHARE = 0.5       # a stop gives at most this share of its time to the steps into or out of it
+
+
+def stop_seam_times(s: dict[str, Any], t: dict[str, Any], length: float, mode: str,
+                    ta: float, tb: float) -> tuple[float, float]:
+    """When the seam between a stop's dot and the trip runs, and the stop shortened to match.
+
+    The stop's dot is the middle of where you stood about; the first fix away from it is often
+    a hundred metres out, a second or two after the stop's last fix (the phone records little
+    while you stand still). Timed on those two clocks alone, the few steps from the dot came
+    out at 30 to 80 km/h on foot (engine 2.12.4: trips refused at push). The steps took the
+    time they take at the mode's usual pace, and that time came out of the stop: its end (or
+    start) moves by as much, never by more than STOP_SHARE of the stop."""
+    need = length / (TYPICAL_KMH.get(mode, 5.0) / 3.6)
+    short = need - (tb - ta)
+    if short <= 0:
+        return ta, tb
+    if s["mode"] == "stay" and t["mode"] != "stay" and s["pieces"] and s["pieces"][-1]["kind"] == "stay":
+        c = s["pieces"][-1]["coords"]
+        borrow = min(short, (c[-1][2] - c[0][2]) * STOP_SHARE)
+        if borrow > 0 and len(c) > 1:
+            c[-1][2] = c[-1][2] - borrow
+            return c[-1][2], tb
+    elif t["mode"] == "stay" and s["mode"] != "stay" and t["pieces"] and t["pieces"][0]["kind"] == "stay":
+        c = t["pieces"][0]["coords"]
+        borrow = min(short, (c[-1][2] - c[0][2]) * STOP_SHARE)
+        if borrow > 0 and len(c) > 1:
+            c[0][2] = c[0][2] + borrow
+            return ta, c[0][2]
+    return ta, tb
+
+
+def _own_mode(pc: dict[str, Any], seg: dict[str, Any], mode: str) -> None:
+    """A seam kept in a stop's segment (between two stops, or from a lone fix to one) is a move, not the stop.
+
+    It carries its own mode, so the point stream and the push treat it as moving (engine 2.12.10: a
+    280 m walk between two stops went out as part of the stop; the recorded fixes along it stayed and
+    Dawarich drew them straight)."""
+    if seg["mode"] == "stay" and pc.get("kind") != "stay":
+        pc["mode"] = mode
+
+
 def connect(segments: list[dict[str, Any]], strength: str, keep: Any = None,
             force: Any = None) -> list[dict[str, Any]]:
     """Fill the seam between consecutive segments, attached to the moving side.
@@ -556,6 +637,7 @@ def connect(segments: list[dict[str, Any]], strength: str, keep: Any = None,
             if vias:
                 mode = seam_mode({t["mode"], *via_modes})
                 pc = _filled(_fixpt(vias[0]), vias[1:], _end(t, True), mode, strength, len(vias), None, keep, force)
+                _own_mode(pc, t, mode)
                 t["pieces"] = merge_pieces([pc] + t["pieces"])
         else:
             s = real[-1]
@@ -567,11 +649,13 @@ def connect(segments: list[dict[str, Any]], strength: str, keep: Any = None,
                     mode = seam_mode(modes)
                     vmax = max(VMAX_KMH.get(m, 16.0) for m in moving)
                     # The seam next to a train is normally the walk to the
-                    # platform. Kilometres long and faster than anyone walks,
-                    # it is more of the train ride, with nothing recorded.
+                    # platform. Longer than platform noise and faster than anyone
+                    # walks, it is more of the train ride, with nothing recorded
+                    # (engine 2.12.4: 400 m at 30 km/h into a station was a "walk").
                     seam_m = haversine(a["lat"], a["lon"], b["lat"], b["lon"])
                     seam_s = b["timestamp"] - a["timestamp"]
-                    if "train" in moving and not vias and seam_m > 1500.0 and seam_s > 0 and seam_m / seam_s * 3.6 > 12.0:
+                    if "train" in moving and not vias and seam_m > RAIL_FILL_MIN_M and seam_s > 0 \
+                            and seam_m / seam_s * 3.6 > TRAIN_SEAM_KMH:
                         mode = "train"
                 else:
                     # Between two stays with nothing recorded: the mode is
@@ -590,13 +674,19 @@ def connect(segments: list[dict[str, Any]], strength: str, keep: Any = None,
                     # long as the seam is the way to a place a few steps off.)
                     path = f["kind"] == "filled" and length_m(f["coords"]) <= 1.6 * seam + 60.0
                     line = f["coords"] if path else [(a["lat"], a["lon"]), (b["lat"], b["lon"])]
-                    pc = _piece("filled" if path else "join", timed(line, a["timestamp"], b["timestamp"]), 0)
+                    ta, tb = stop_seam_times(s, t, length_m(line), mode, a["timestamp"], b["timestamp"])
+                    pc = _piece("filled" if path else "join", timed(line, ta, tb), 0)
                     pc["gap"] = [int(a["timestamp"]), int(b["timestamp"])]
                 else:
-                    pc = _filled(a, vias, b, mode, strength, len(vias), vmax, keep, force)
-                if t["mode"] == "stay" and s["mode"] != "stay":
+                    # Next to a train the seam is the way to the platform or more of the ride: never
+                    # a road (engine 2.12.2: a train leaving its station was drawn along a drive route).
+                    pc = _filled(a, vias, b, mode, strength, len(vias), vmax, keep, force, rails="train" in modes)
+                # A seam that is more of the train ride belongs to the train, so it is judged
+                # and labelled as one (engine 2.12.4: it ran on as the walk after the station).
+                if (t["mode"] == "stay" and s["mode"] != "stay") or (mode == "train" and s["mode"] == "train" != t["mode"]):
                     s["pieces"] = merge_pieces(s["pieces"] + [pc])
                 else:
+                    _own_mode(pc, t, mode)
                     t["pieces"] = merge_pieces([pc] + t["pieces"])
         vias, via_modes = [], set()
         real.append(t)
@@ -605,6 +695,7 @@ def connect(segments: list[dict[str, Any]], strength: str, keep: Any = None,
             s = real[-1]
             mode = seam_mode({s["mode"], *via_modes})
             pc = _filled(_end(s, False), vias[:-1], _fixpt(vias[-1]), mode, strength, len(vias), None, keep, force)
+            _own_mode(pc, s, mode)
             s["pieces"] = merge_pieces(s["pieces"] + [pc])
         else:
             real.append({"mode": "raw", "forced": False, "profile": None, "n_fixes": len(vias),
@@ -630,6 +721,10 @@ CUT_M = 1000.0        # kept GPS is cut where two fixes are this far apart
 CUT_S = 180           # and this long apart in time,
 CUT_HOP_M = 150.0     # or this far apart and
 CUT_HOPS = 8.0        # this many times the usual step of the track they are in
+IMPOSSIBLE_M = 1000.0   # a hop this long at over IMPOSSIBLE_X times the mode's top speed is a jump, not a move
+IMPOSSIBLE_X = 2.0
+SPIKE_MIN_M = 20.0      # one fix this far out and back, faster than SPIKE_X times the top speed, is a spike
+SPIKE_X = 1.5
 
 
 def unlink(segments: list[dict[str, Any]]) -> None:
@@ -689,12 +784,28 @@ def unlink(segments: list[dict[str, Any]]) -> None:
                 if not all(keep):
                     c = [x for x, k in zip(c, keep) if k]
                     p = {**p, "coords": c, "n_in": len(c), "km": round(length_m(c) / 1000.0, 4)}
+            top = VMAX_KMH.get(s["mode"])
+            if top and len(c) > 2:
+                # R2: a single fix that goes out and back faster than anyone can move
+                keep = [True] * len(c)
+                for k in range(1, len(c) - 1):
+                    l1 = haversine(c[k - 1][0], c[k - 1][1], c[k][0], c[k][1])
+                    l2 = haversine(c[k][0], c[k][1], c[k + 1][0], c[k + 1][1])
+                    if min(l1, l2) >= SPIKE_MIN_M and keep[k - 1] and \
+                            haversine(c[k - 1][0], c[k - 1][1], c[k + 1][0], c[k + 1][1]) < 0.3 * min(l1, l2) and \
+                            (l1 + l2) / max(1.0, c[k + 1][2] - c[k - 1][2]) * 3.6 > SPIKE_X * top:
+                        keep[k] = False
+                if not all(keep):
+                    c = [x for x, kp in zip(c, keep) if kp]
+                    p = {**p, "coords": c, "n_in": len(c), "km": round(length_m(c) / 1000.0, 4)}
             hop = [haversine(c[k][0], c[k][1], c[k + 1][0], c[k + 1][1]) for k in range(len(c) - 1)]
             usual = sorted(hop)[len(hop) // 2]
             cuts = [k for k in range(len(c) - 1)
                     if (hop[k] >= CUT_M and c[k + 1][2] - c[k][2] >= CUT_S)
                     or (len(hop) >= 10 and hop[k] >= max(CUT_HOP_M, CUT_HOPS * usual))
-                    or (slow and hop[k] >= BLOCK_MIN_M and ground.blocked(c[k][0], c[k][1], c[k + 1][0], c[k + 1][1]))]
+                    or (slow and hop[k] >= BLOCK_MIN_M and ground.blocked(c[k][0], c[k][1], c[k + 1][0], c[k + 1][1]))
+                    or (top and hop[k] >= IMPOSSIBLE_M
+                        and hop[k] / max(1.0, c[k + 1][2] - c[k][2]) * 3.6 > IMPOSSIBLE_X * top)]
             if not cuts:
                 out.append(p)
                 continue
@@ -759,7 +870,7 @@ def stream(segments: list[dict[str, Any]], accuracy: float = 5.0) -> list[dict[s
                         if haversine(q["lat"], q["lon"], lat, lon) / dt * 3.6 > SYNTH_MAX_KMH:
                             continue
                 out.append({"lat": lat, "lon": lon, "timestamp": t, "_fix": bool(fix),
-                            "mode": s["mode"], "kind": p["kind"]})
+                            "mode": p.get("mode") or s["mode"], "kind": p["kind"]})
     for p in out:
         p["inserted"] = not p.pop("_fix")
         p["accuracy"] = accuracy

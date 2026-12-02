@@ -26,16 +26,19 @@ def add(db: Database, user_id: int, points: Iterable[dict[str, Any]], source: st
         rows.append((user_id, int(p["timestamp"]), float(p["lat"]), float(p["lon"]), la, lo,
                      p.get("accuracy"), p.get("velocity"), p.get("altitude"),
                      str(p.get("tracker_id") or ""), int(did) if did not in (None, "") else None,
-                     source, stamp))
+                     source, stamp, p.get("battery")))
     if not rows:
         return 0
     with db.tx() as c:
         before = c.execute("SELECT COUNT(*) FROM points WHERE user_id=?", (user_id,)).fetchone()[0]
         c.executemany(
             "INSERT INTO points(user_id, ts, lat, lon, lat_e6, lon_e6, accuracy, velocity, altitude,"
-            " tracker_id, dawarich_id, source, archived_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " tracker_id, dawarich_id, source, archived_at, battery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(user_id, ts, lat_e6, lon_e6) DO UPDATE SET"
-            " dawarich_id = COALESCE(excluded.dawarich_id, points.dawarich_id)",
+            " dawarich_id = COALESCE(excluded.dawarich_id, points.dawarich_id),"
+            " battery = COALESCE(points.battery, excluded.battery),"
+            " altitude = COALESCE(points.altitude, excluded.altitude),"
+            " velocity = COALESCE(points.velocity, excluded.velocity)",
             rows)
         after = c.execute("SELECT COUNT(*) FROM points WHERE user_id=?", (user_id,)).fetchone()[0]
     return after - before
@@ -51,7 +54,7 @@ def add_csv(db: Database, user_id: int, text: str) -> int:
 
 def _row(r: Any) -> dict[str, Any]:
     return {"lat": r["lat"], "lon": r["lon"], "timestamp": r["ts"], "accuracy": r["accuracy"],
-            "velocity": r["velocity"], "altitude": r["altitude"], "tracker_id": r["tracker_id"],
+            "velocity": r["velocity"], "altitude": r["altitude"], "battery": r["battery"], "tracker_id": r["tracker_id"],
             "dawarich_id": r["dawarich_id"], "id": r["id"]}
 
 
