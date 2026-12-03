@@ -23,6 +23,24 @@ const busy = b => view.setAttribute('aria-busy', String(b));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const iso = ms => new Date(ms).toISOString();
 
+/* A write only wakes the background job; this waits until the newest version has stopped changing so the
+   editor is redrawn from the result, not from a version half way through a pass. */
+async function settle(t0, t1, before, limit = 30000) {
+  const started = Date.now();
+  let last = null, stable = 0;
+  while (Date.now() - started < limit) {
+    await sleep(600);
+    const nd = await api('match/journey?' + new URLSearchParams({ t0, t1 })).catch(() => null);
+    if (!nd) continue;
+    const id = (nd.history[0] || {}).id;
+    if (id !== before) {
+      if (id === last) stable++; else { stable = 0; last = id; }
+      if (stable >= 2) return nd;
+    } else { last = id; stable = 0; }
+  }
+  return await api('match/journey?' + new URLSearchParams({ t0, t1 })).catch(() => null);
+}
+
 const S = {
   saved: null, form: null, list: [], total: 0, offset: 0, loading: false,
   filter: { start: daysAgo(30), end: today(), status: 'all' },
@@ -418,19 +436,7 @@ function renderJourney(d, first) {
     progress('');
   }
   async function waitForMatch() {
-    const started = Date.now();
-    let last = null, stable = 0;
-    while (Date.now() - started < 30000) {
-      await sleep(600);
-      const nd = await api('match/journey?' + new URLSearchParams({ t0: d.t0, t1: d.t1 })).catch(() => null);
-      if (!nd) continue;
-      const id = (nd.history[0] || {}).id;
-      const st = await api('match/rematch').catch(() => null);
-      if (id !== BEFORE && (!st || !st.running)) {
-        if (id === last) stable++; else { stable = 0; last = id; }
-        if (stable >= 2) { progress(''); return; }
-      } else { last = id; stable = 0; }
-    }
+    await settle(d.t0, d.t1, BEFORE);
     progress('');
   }
 }
@@ -474,13 +480,8 @@ async function gapWrite(path, body) {
   if (p) p.innerHTML = '<span class="mm-spin" aria-hidden="true"></span> Saving…';
   try {
     await postJSON(path, body);
-    const started = Date.now();
-    while (Date.now() - started < 20000) {
-      await sleep(700);
-      const st = await api('match/rematch').catch(() => null);
-      if (!st || !st.running) break;
-    }
-    const d = await api('match/journey?' + new URLSearchParams({ t0: at.t0, t1: at.t1 }));
+    const d = await settle(at.t0, at.t1, (CUR.history[0] || {}).id);
+    if (!d) throw new Error('the journey did not come back');
     CUR = d;
     renderJourney(d, false);
     if (EMAP) EMAP.setData(d);
@@ -498,13 +499,8 @@ function confirmReset(d) {
 async function doReset(d) {
   try {
     await postJSON('match/edit/clear', { t0: d.t0, t1: d.t1 });
-    const started = Date.now();
-    while (Date.now() - started < 20000) {
-      await sleep(700);
-      const st = await api('match/rematch').catch(() => null);
-      if (!st || !st.running) break;
-    }
-    const nd = await api('match/journey?' + new URLSearchParams({ t0: d.t0, t1: d.t1 }));
+    const nd = await settle(d.t0, d.t1, (d.history[0] || {}).id);
+    if (!nd) throw new Error('the journey did not come back');
     CUR = nd; BEFORE = (nd.history[0] || {}).id;
     renderJourney(nd, false);
     if (EMAP) EMAP.setData(nd);
