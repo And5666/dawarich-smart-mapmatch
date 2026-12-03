@@ -173,8 +173,7 @@ function row(j) {
   const st = j.status || 'pending';
   li.innerHTML = '<div class="mm-row__when"><b>' + esc(fmtDate(t0, { weekday: 'short', day: 'numeric', month: 'short' })) + '</b>' +
       '<span>' + esc(fmtTime(t0)) + ' – ' + esc(fmtTime(t1)) + ' · ' + dur((t1 - t0) / 60000) + '</span></div>' +
-    '<div class="mm-row__modes">' + (modeChips(j.modes) || '<span class="mm-hint">' + (st === 'pending' ? 'no match yet' : 'no modes') + '</span>') + '</div>' +
-    '<div class="mm-row__km">' + (j.km != null ? km(j.km) + ' km' : '—') + '</div>' +
+    '<div class="mm-row__modes">' + (modeChips(j.modes) || '<span class="mm-hint">' + (j.km != null ? km(j.km) + ' km' : (st === 'pending' ? 'no match yet' : 'no modes')) + '</span>') + '</div>' +
     '<span class="mm-badge mm-badge--' + st + '">' + (STATUS[st] || st) + '</span>' +
     '<button type="button" class="btn sm">' + (st === 'pending' ? 'Match' : 'Edit') + '</button>';
   const open = () => openEditor(j.t0, j.t1);
@@ -420,15 +419,17 @@ function renderJourney(d, first) {
   }
   async function waitForMatch() {
     const started = Date.now();
-    while (Date.now() - started < 20000) {
-      await sleep(700);
+    let last = null, stable = 0;
+    while (Date.now() - started < 30000) {
+      await sleep(600);
       const nd = await api('match/journey?' + new URLSearchParams({ t0: d.t0, t1: d.t1 })).catch(() => null);
       if (!nd) continue;
-      if ((nd.history[0] || {}).id !== BEFORE) { progress(''); return; }
-      if (!nd || (nd.history[0] || {}).id === BEFORE) {
-        const st = await api('match/rematch').catch(() => null);
-        if (st && !st.running) { progress(''); return; }
-      }
+      const id = (nd.history[0] || {}).id;
+      const st = await api('match/rematch').catch(() => null);
+      if (id !== BEFORE && (!st || !st.running)) {
+        if (id === last) stable++; else { stable = 0; last = id; }
+        if (stable >= 2) { progress(''); return; }
+      } else { last = id; stable = 0; }
     }
     progress('');
   }
@@ -451,7 +452,7 @@ function gapRow(d, g) {
   const t0 = Date.parse(g.t0), t1 = Date.parse(g.t1);
   const out = { routed: 'Routed', straight: 'Straight line', kept: 'Kept', recorded: 'As recorded', matched: 'Matched', pending: 'Not matched yet', unknown: '—' }[g.outcome] || g.outcome;
   li.innerHTML = '<div class="mm-gap__what"><b>' + esc(fmtTime(t0)) + ' – ' + esc(fmtTime(t1)) + '</b><span>' + dur((t1 - t0) / 60000) +
-      (g.km != null ? ' · ' + km(g.km) + ' km' : '') + '</span></div>' +
+      (g.km != null && g.km >= .05 ? ' · ' + km(g.km) + ' km' : '') + '</span></div>' +
     '<div class="mm-gap__out">' + esc(out) + (g.forced ? ' <em>(forced)</em>' : '') + '</div>' +
     '<div class="mm-gap__acts">' +
       '<button type="button" class="btn sm' + (g.choice === 'keep' ? ' primary' : '') + '" data-gap="keep">Keep</button>' +
