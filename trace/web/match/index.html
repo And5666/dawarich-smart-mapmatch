@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f7fa">
+<script src="/shell/theme.js"></script>
+<title>Match · Trace</title>
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/lib/maplibre-gl.css">
+<link rel="stylesheet" href="/insights/dwp.css">
+<link rel="stylesheet" href="match.css">
+</head>
+<body>
+<main class="shell dwp" id="main">
+  <div id="view" aria-live="polite" aria-busy="true">
+    <div class="dwp-head"><div class="ld" style="width:160px;min-height:40px"></div></div>
+    <div class="mm-grid"><div class="ld sk" style="min-height:180px"></div></div>
+    <div class="ld sk" style="min-height:320px;margin-top:16px"></div>
+  </div>
+</main>
+
+<dialog class="mm-dialog" id="editor" aria-labelledby="ed-title">
+  <div class="mm-dialog__box">
+    <header class="mm-dialog__hd">
+      <div>
+        <h2 id="ed-title">Journey</h2>
+        <p id="ed-sub" class="mm-dialog__sub"></p>
+      </div>
+      <button type="button" class="btn sm icon" id="ed-close" aria-label="Close the editor" title="Close (Esc)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <div class="mm-dialog__body">
+      <div class="mm-ed__mapwrap">
+        <div class="mm-ed__map" id="emap" role="region" aria-label="Map of this journey"></div>
+        <p class="mm-ed__legend"><span class="mm-key mm-key--match"></span> matched <span class="mm-key mm-key--raw"></span> recorded</p>
+        <button type="button" class="mm-ed__fit" id="efit" title="Fit the journey" aria-label="Fit the journey to the map">⤢</button>
+      </div>
+      <div class="mm-ed__side" id="ed-side"></div>
+    </div>
+  </div>
+</dialog>
+<dialog class="dw-dialog" id="confirm" aria-labelledby="confirm-t">
+  <form method="dialog">
+    <h2 id="confirm-t">Reset this journey?</h2>
+    <p id="confirm-b">Every matching choice you made on it is withdrawn and it is matched again from the GPS as recorded.</p>
+    <div class="acts"><button class="btn" value="cancel" type="submit" autofocus>Cancel</button><button class="btn danger" value="ok" type="submit">Reset</button></div>
+  </form>
+</dialog>
+<script src="/lib/pmtiles.js" onerror="void 0"></script>
+<script src="/lib/basemaps.js" onerror="void 0"></script>
+<script type="module" src="match.js"></script>
+</body>
+</html>

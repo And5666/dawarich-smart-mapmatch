@@ -22,7 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import appapi, auth, config, db, explore, layers, match, naming, parse, stats, tiles, webapi
+from . import appapi, auth, config, db, explore, jobs, layers, match, naming, parse, stats, tiles, webapi
 from .config import TZ, TZ_NAME
 from .events import event
 
@@ -71,22 +71,53 @@ def process(conn) -> dict:
     return out
 
 
+def rematch_all(conn, spans: list | None = None) -> dict:
+    """Every journey (or just those in spans), with the saved match settings and each journey's own edits
+    (the Match page's big button, and one journey's 'Match again')."""
+    out = {"match": match.run(conn, "all", progress=jobs.progress, spans=spans)}
+    out["lines_added"] = tiles.sync(conn)
+    return out
+
+
 def _background() -> None:
-    time.sleep(5)
+    time.sleep(2)
     while True:
+        jobs.clear()
+        rem = jobs.status()
         _bg["last_run"] = datetime.now(timezone.utc)
         try:
-            with db.pool().connection() as conn:
-                res = process(conn)
-            _bg["last_ok"], _bg["last_error"], _bg["last"] = _bg["last_run"], None, res
-            m = res.get("match") or {}
-            if (res.get("layers") or {}).get("added") or m.get("matched") or m.get("failed"):
-                event("process", **{k: v for k, v in res.items() if k != "layers"})
+            if rem.get("running"):
+                if rem.get("scope") == "dirty":          # the normal pass: new fixes and edits only
+                    with db.pool().connection() as conn:
+                        res = process(conn)
+                    jobs.finish(res["match"])
+                    _bg["last_ok"], _bg["last_error"], _bg["last"] = _bg["last_run"], None, res
+                    event("rematch", ok=bool(res["match"].get("failed") == 0), scope="dirty",
+                          **res["match"], lines_added=res["lines_added"])
+                else:
+                    spans = [tuple(rem["span"])] if rem.get("scope") == "journey" and rem.get("span") else None
+                    with db.pool().connection() as conn:
+                        res = rematch_all(conn, spans)
+                    jobs.finish(res["match"])
+                    _bg["last_ok"], _bg["last_error"], _bg["last"] = _bg["last_run"], None, res
+                    event("rematch", ok=bool(res["match"].get("failed") == 0), scope=rem.get("scope"),
+                          **res["match"], lines_added=res["lines_added"])
+            else:
+                with db.pool().connection() as conn:
+                    res = process(conn)
+                _bg["last_ok"], _bg["last_error"], _bg["last"] = _bg["last_run"], None, res
+                m = res.get("match") or {}
+                if (res.get("layers") or {}).get("added") or m.get("matched") or m.get("failed"):
+                    event("process", **{k: v for k, v in res.items() if k != "layers"})
         except Exception as e:  # keep the loop alive, but say so
             log.exception("background")
             _bg["last_error"] = "%s: %s" % (type(e).__name__, str(e)[:300])
+            if jobs.status().get("running"):
+                jobs.finish(None, _bg["last_error"])
             event("error", where="background", error=_bg["last_error"])
-        time.sleep(config.BACKGROUND_MIN * 60)
+        if jobs.awake():          # a wake during the run: go again now, then it can wait
+            continue
+        jobs.wait(config.BACKGROUND_MIN * 60)
 
 
 @app.get("/healthz")

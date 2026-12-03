@@ -40,6 +40,13 @@ def set_settings(conn, b: dict) -> dict:
             raise Bad("bad setting key")
         if len(json.dumps(v)) > 10000:
             raise Bad("setting value too large")
+        # the Match page's three choices are read by the matcher, so they are checked here too
+        if k == "match_modes" and (not isinstance(v, list) or set(map(str, v)) - {"walk", "cycle", "drive", "train"}):
+            raise Bad("match_modes must be a list of walk, cycle, drive or train")
+        if k == "match_detailed" and v not in ("keep", "snap"):
+            raise Bad("match_detailed must be keep or snap")
+        if k == "match_strength" and v not in ("fill", "strict"):
+            raise Bad("match_strength must be fill or strict")
     stored = {k: v for k, v in conn.execute("SELECT DISTINCT ON (k) k, v FROM setting ORDER BY k, id DESC")}
     n = 0
     for k, v in b.items():

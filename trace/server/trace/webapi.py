@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import db, edits, exports, imports, insights as ins, layers, places, trips
+from . import db, edits, exports, imports, insights as ins, jobs, layers, matchedit, places, trips
 from .events import event
 from .guard import json_body, upload_guard, write_guard
 from .parse import _ts
@@ -203,6 +203,70 @@ async def post_settings(request: Request):
     r = await _run(lambda c: edits.set_settings(c, b))
     event("edit", what="settings", keys=",".join(r["keys"])[:200], saved=r["saved"])
     return _json(r)
+
+
+# ------------------------------------------------------------------ matching
+@router.get("/match/journeys")
+async def api_match_journeys(start: str | None = None, end: str | None = None, status: str | None = None,
+                             limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0)):
+    """Every journey, newest first, with its match state; the Match page's list."""
+    s, e = _when(start, False), _when(end, True)
+    return _json(await _run(lambda c: matchedit.listing(c, s, e, status, limit, offset)))
+
+
+@router.get("/match/journey")
+async def api_match_journey(t0: str, t1: str):
+    """One journey for the editor: matched pieces, recorded fixes, holes, edits in force, earlier versions."""
+    return _json(await _run(lambda c: matchedit.detail(c, t0, t1)))
+
+
+@router.post("/match/edit", dependencies=[Depends(write_guard)])
+async def api_match_edit(request: Request):
+    b = await json_body(request)
+    r = await _run(lambda c: matchedit.add(c, b))
+    jobs.wake()
+    event("edit", what="match", id=r["id"], edit_kind=r["kind"], revoked=len(r["revoked"]))
+    return _json({**r, "pending": True}, 201)
+
+
+@router.post("/match/edit/revoke", dependencies=[Depends(write_guard)])
+async def api_match_revoke(request: Request):
+    b = await json_body(request)
+    r = await _run(lambda c: matchedit.revoke(c, int(b.get("id") or 0)))
+    jobs.wake()
+    event("edit", what="match", id=r["revoked"], op="revoke")
+    return _json({**r, "pending": True})
+
+
+@router.post("/match/edit/clear", dependencies=[Depends(write_guard)])
+async def api_match_clear(request: Request):
+    b = await json_body(request)
+    kinds = b.get("kinds")
+    r = await _run(lambda c: matchedit.clear(c, b.get("t0"), b.get("t1"), kinds))
+    jobs.wake()
+    event("edit", what="match", op="clear", count=len(r["revoked"]))
+    return _json({**r, "pending": True})
+
+
+@router.get("/match/rematch")
+async def api_match_rematch_status():
+    return _json(jobs.status())
+
+
+@router.post("/match/rematch", dependencies=[Depends(write_guard)])
+async def api_match_rematch(request: Request):
+    """Start a re-match: every journey ('all'), only those with new fixes/edits ('dirty'), or the one in the
+    editor ('journey')."""
+    b = await json_body(request)
+    scope = b.get("scope") or "all"
+    if scope not in ("all", "dirty", "journey"):
+        raise HTTPException(400, "scope must be all, dirty or journey")
+    span = matchedit.span(b.get("t0"), b.get("t1")) if scope == "journey" else None
+    r = jobs.start_rematch(scope, span)
+    if r.get("error"):
+        raise HTTPException(409, r["error"])
+    event("rematch", what="start", scope=scope)
+    return _json(r, 202)
 
 
 @router.post("/imports", dependencies=[Depends(upload_guard)])

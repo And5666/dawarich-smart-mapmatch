@@ -36,6 +36,31 @@ OPEN_WAIT = timedelta(minutes=30)     # a journey still going is matched once it
 ACT_MODE = {"bike": "cycle", "walk": "walk"}   # layers.ACTIVITY_MODE value -> engine mode
 BAND_MODE = {0: "walk", 1: "cycle", 2: "drive"}
 
+# What gets snapped to the map. The engine's own defaults are all modes, detailed
+# GPS kept as recorded, and gaps routed only when the clock fits; a stored choice
+# is only sent when it differs, so an untouched setting keeps every old hash.
+MOVING = ("walk", "cycle", "drive", "train")
+DETAILED = ("keep", "snap")
+STRENGTH = ("fill", "strict")
+MATCH_KEYS = ("match_modes", "match_detailed", "match_strength")
+
+
+def match_settings(conn) -> dict:
+    """The account's saved answer to 'what gets snapped': stored setting rows, else the engine defaults."""
+    stored = {k: v for k, v in conn.execute(
+        "SELECT DISTINCT ON (k) k, v FROM setting WHERE k = ANY(%s) ORDER BY k, id DESC", (list(MATCH_KEYS),)).fetchall()}
+    modes = stored.get("match_modes")
+    if not isinstance(modes, list):
+        modes = list(MOVING)
+    else:
+        wanted = {str(m) for m in modes}
+        modes = [m for m in MOVING if m in wanted]
+    detailed = stored.get("match_detailed")
+    strength = stored.get("match_strength")
+    return {"match_modes": modes,
+            "detailed": detailed if detailed in DETAILED else "keep",
+            "strength": strength if strength in STRENGTH else "fill"}
+
 
 class RecordedEngine:
     """Stand-in for the engine when no Valhalla is configured: the journey as recorded, one piece per speed leg."""
@@ -95,10 +120,23 @@ def to_points(fixes: list[dict]) -> list[dict]:
              "altitude": None, "battery": None, "tracker_id": f["device"], "id": f["id"]} for f in fixes]
 
 
-def overrides_and_options(t0: float, t1: float, acts, edits) -> tuple[list[dict], dict, list[str]]:
-    """Activities [(a0, a1, type, id)] and live edits [(e0, e1, kind, value, id)] (epoch s) clipped to
-    the journey -> (engine overrides, engine options, where each came from)."""
+def overrides_and_options(t0: float, t1: float, acts, edits,
+                          defaults: dict | None = None) -> tuple[list[dict], dict, list[str]]:
+    """Activities [(a0, a1, type, id)], live edits [(e0, e1, kind, value, id)] (epoch s) clipped to
+    the journey, and the account's saved match settings -> (engine overrides, engine options, where each
+    came from). A journey's own edit beats the saved setting; a saved setting beats the engine default."""
+    d = defaults or {"match_modes": list(MOVING), "detailed": "keep", "strength": "fill"}
     ov, opts, why = [], {}, []
+    if d.get("strength") != "fill" and d.get("strength") in STRENGTH:
+        opts["strength"] = d["strength"]
+        why.append("setting:strength")
+    if d.get("detailed") == "snap":
+        opts["snap_recorded"] = True
+        why.append("setting:detailed")
+    modes = d.get("match_modes")
+    if isinstance(modes, list) and set(modes) != set(MOVING):
+        opts["match_modes"] = [m for m in MOVING if m in set(modes)]
+        why.append("setting:match_modes")
     for a0, a1, typ, aid in acts:
         mode = ACT_MODE.get(layers.ACTIVITY_MODE.get(typ, ""))
         lo, hi = max(t0, a0), min(t1, a1)
@@ -116,9 +154,13 @@ def overrides_and_options(t0: float, t1: float, acts, edits) -> tuple[list[dict]
         elif kind in ("keep_gap", "force_gap", "route_gap"):
             opts.setdefault(kind + "s", []).append([int(lo), int(hi)])
         elif kind == "strength":
-            opts["strength"] = (value or {}).get("strength", "fill")
+            s = (value or {}).get("strength")
+            if s in STRENGTH:
+                opts["strength"] = s
         elif kind == "snap":
             opts["snap_recorded"] = bool((value or {}).get("snap", True))
+        elif kind == "recorded":
+            opts["match_modes"] = []          # this journey stays exactly as recorded
     ov.sort(key=lambda o: o["t0"])
     return ov, opts, why
 
@@ -161,6 +203,12 @@ def compact(res: dict) -> dict:
                      "c": [[round(c[0], 6), round(c[1], 6), int(round(c[2]))] for c in p.get("coords") or []]}
             if p.get("unlinked") and mode != "flight":
                 piece["u"] = True        # the engine left it unconnected (across water / buildings, no way fits): counted, never drawn
+            if p.get("gap"):
+                piece["g"] = [int(p["gap"][0]), int(p["gap"][1])]     # the hole this piece bridges, for the editor
+            if p.get("kept"):
+                piece["kept"] = True
+            if p.get("overrode_gate"):
+                piece["gate"] = True     # routed past the plausibility check because you asked
             pieces.append(piece)
             if mode not in ("stay", "raw", "unknown"):
                 modes[mode] += km
@@ -213,8 +261,11 @@ def save_state(conn, v: dict) -> None:
 
 
 def run(conn, mode: str = "dirty", limit: int | None = None, dry: bool = False, now: datetime | None = None,
-        api=None, verbose: bool = False, start: datetime | None = None) -> dict:
-    """Match the journeys that need it. mode 'dirty' (new fixes / new journeys / failed / old engine) or 'all'."""
+        api=None, verbose: bool = False, start: datetime | None = None, spans: list | None = None,
+        progress=None) -> dict:
+    """Match the journeys that need it. mode 'dirty' (new fixes / new journeys / failed / old engine) or 'all'.
+    spans: only journeys overlapping these (t0, t1) datetimes; everything else is left alone.
+    progress: called with the running result dict (for a job's progress bar)."""
     from psycopg.types.json import Jsonb
     api = api or engine()
     ev = api.ENGINE_VERSION
@@ -226,10 +277,15 @@ def run(conn, mode: str = "dirty", limit: int | None = None, dry: bool = False, 
         r = conn.execute("SELECT min(ts) FROM fix WHERE id > %s", (st["fix_id"],)).fetchone()
         since_fix = r[0]
     js = journeys(live_segments(conn))
+    if spans:
+        js = [j for j in js if any(j["t0"] < b and a < j["t1"] for a, b in spans)]
     live = live_matches(conn)
+    if spans:      # only the journeys in play: the cleanup after the loop must not supersede dates it never looked at
+        live = [x for x in live if any(x["t0"] < b and a < x["t1"] for a, b in spans)]
     by_bounds = {(m["t0"], m["t1"]): m for m in live}
     edits = live_edits(conn)
     acts = layers.activities(conn, None)
+    defaults = match_settings(conn)
     edit_top = conn.execute("SELECT coalesce(max(id), 0) FROM match_edit").fetchone()[0]
     # spans of edits made since the last run (a 'revoke' row carries the span of the edit it withdraws)
     edit_spans = [(_epoch(a), _epoch(b)) for a, b in conn.execute(
@@ -248,6 +304,12 @@ def run(conn, mode: str = "dirty", limit: int | None = None, dry: bool = False, 
 
     res = {"journeys": len(js), "checked": 0, "matched": 0, "same": 0, "failed": 0, "open": 0, "superseded": 0,
            "engine": ev, "errors": []}
+
+    def report():
+        if progress:
+            progress({k: v for k, v in res.items() if k != "errors"})
+
+    report()
     t_start = time.time()
     current = set()
     hit_limit = False
@@ -265,11 +327,12 @@ def run(conn, mode: str = "dirty", limit: int | None = None, dry: bool = False, 
         a, b = _epoch(j["t0"]), _epoch(j["t1"])
         fixes = journey_fixes(conn, j)
         ov, opts, why = overrides_and_options(a, b, [x for x in acts if x[0] <= b and a <= x[1]],
-                                              [e for e in edits if e[0] <= b and a <= e[1]])
+                                              [e for e in edits if e[0] <= b and a <= e[1]], defaults)
         h = input_hash(ev, fixes, ov, opts)
         m = by_bounds.get((j["t0"], j["t1"]))
         if m is not None and m["hash"] == h and m["status"] != "failed":
             res["same"] += 1
+            report()
             continue
         t0 = time.time()
         row = {"n_in": len(fixes), "error": None, "quality": None}
@@ -291,6 +354,7 @@ def run(conn, mode: str = "dirty", limit: int | None = None, dry: bool = False, 
             print("%s %5.0f min %5d fixes %6.1fs %s %s" % (j["t0"].astimezone(layers.TZ).strftime("%Y-%m-%d %H:%M"),
                   (b - a) / 60, len(fixes), row["secs"], row["status"], row.get("modes") or row["error"]), file=sys.stderr)
         if dry:
+            report()
             continue
         with conn.cursor() as cur:
             if row["status"] == "failed" and m is not None:
@@ -315,6 +379,7 @@ def run(conn, mode: str = "dirty", limit: int | None = None, dry: bool = False, 
                 live.append({"id": cur.fetchone()[0], "t0": j["t0"], "t1": j["t1"], "hash": h, "status": row["status"],
                              "engine": ev})
         conn.commit()
+        report()
     # results for journeys L2 no longer has (merged, split, became a stay) go too: kept, superseded
     gone = [x["id"] for x in live if (x["t0"], x["t1"]) not in current]
     if gone and not dry:

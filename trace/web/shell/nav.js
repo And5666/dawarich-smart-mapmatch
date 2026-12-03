@@ -7,6 +7,7 @@
 export const SECTIONS = [
   ['map', 'Map', '/'],
   ['trips', 'Trips', '/trips/'],
+  ['match', 'Match', '/match/'],
   ['insights', 'Insights', '/insights/'],
   ['places', 'Places', '/places/'],
   ['points', 'Points', '/points/'],
@@ -14,7 +15,7 @@ export const SECTIONS = [
   ['data', 'Import / export', '/data/'],
   ['settings', 'Settings', '/settings/'],
 ];
-const TOP = ['map', 'trips', 'insights'];
+const TOP = ['map', 'trips', 'match', 'insights'];
 const MY_DATA = ['points', 'places', 'notes', 'data'];
 const ICON = {   // Lucide outlines, as Dawarich's icon helper draws them
   menu: '<path d="M4 6h16M4 12h8m-8 6h16"/>',

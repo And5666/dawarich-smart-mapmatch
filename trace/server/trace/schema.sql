@@ -181,7 +181,7 @@ CREATE TABLE IF NOT EXISTS match_edit(
   id         bigserial PRIMARY KEY,
   t0         timestamptz NOT NULL,
   t1         timestamptz NOT NULL,
-  kind       text NOT NULL CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength','snap','revoke')),
+  kind       text NOT NULL CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength','snap','recorded','revoke')),
   value      jsonb,
   source     text NOT NULL,                 -- 'portal:<trip id>' | 'ui' | ...
   created_at timestamptz NOT NULL DEFAULT now()
@@ -243,6 +243,12 @@ CREATE TABLE IF NOT EXISTS note_rev(
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS note_rev_nid ON note_rev(note_id, id);
+
+-- The editor's "leave this journey as recorded" edit was added later: an existing table still carries the
+-- original CHECK, so drop and re-add it (idempotent; this file only runs when its hash changes).
+ALTER TABLE match_edit DROP CONSTRAINT IF EXISTS match_edit_kind_check;
+ALTER TABLE match_edit ADD CONSTRAINT match_edit_kind_check
+  CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength','snap','recorded','revoke'));
 
 -- "Exclude this point": L1 (layers.load) leaves a fix out when its latest flag says excluded. The fix stays in raw.
 CREATE TABLE IF NOT EXISTS point_flag(
