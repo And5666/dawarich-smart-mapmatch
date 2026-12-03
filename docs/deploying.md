@@ -232,3 +232,27 @@ development virtualenv and private CSV exports never enter a build.
 6. Check the pushed trip in Dawarich, run the rest, then set `PUSH_DRY_RUN=0`.
 7. Back up the `/data` volume: it is the only copy of the archive that push and
    revert depend on.
+
+## Environment
+
+| Variable | Default | |
+|---|---|---|
+| `DAWARICH_URL` | `http://dawarich_app:3000` | Dawarich as the container sees it (each person can point at their own in Settings) |
+| `DAWARICH_HOST_HEADER` | none | Host header to send, if Dawarich only answers to its public name |
+| `ADMIN_USER`, `ADMIN_PASSWORD` | `admin`, none | First admin account; ignored once an admin exists |
+| `PORTAL_DATA` | `/data` | Database, archive and railway networks. **Back this up.** |
+| `PORTAL_BASE_PATH` | none | e.g. `/mapmatch` when served under a path |
+| `PORTAL_SECURE_COOKIE` | `0` | `1` behind https |
+| `PUSH_DRY_RUN` | `0` (`1` in the example compose) | `1` works out pushes without changing Dawarich |
+| `PUSH_TRIPS_ONLY` | `0` | `1` makes a push rewrite the pushed trips and nothing else: stops are not tidied, no links are drawn, and no point outside a trip being pushed or undone is deleted or written |
+| `MAPMATCH_GROUND_PMTILES` | unset | Path (inside the container) of a Protomaps basemap `.pmtiles` file. The matcher then knows water, buildings and bridges: no lines over water or through buildings, no walks along pontoons |
+| `MATCH_WORKERS` | `4` | Trips matched in parallel; keep at or below Valhalla's thread count |
+| `VALHALLA_DATA_DIR` | none | Optional read-only mount of Valhalla's data, so admins can see the map files and build railways from them |
+| `REQUIRE_ADMIN` | `0` | `1` refuses to start without an admin account, so a first visitor can never register as admin |
+| `PORTAL_HOME_URL`, `PORTAL_HOME_LABEL` | none, `Dashboard` | A link in the top bar back to the site the portal is part of |
+| `PORTAL_EXTRA_CSS` | none | One more stylesheet, loaded after the portal's own (your fonts or colours) |
+| `PORTAL_THEME_KEY` | `mm-theme` | The `localStorage` key for light/dark, to share the choice with a site on the same origin |
+| `PORTAL_PMTILES_URL`, `PORTAL_PMTILES_ASSETS` | none | An offline basemap instead of CARTO's hosted one: see [Offline basemap](#offline-basemap) |
+
+Lost the admin password? Run
+`docker exec -it mapmatch python -m mapmatch.portal.admin reset <username>`.
