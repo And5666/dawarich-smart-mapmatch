@@ -519,9 +519,9 @@ async function boot() {
     CUR = null;
   });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && dlg.open) dlg.close(); });
-  let settings = {};
-  try { settings = await api('settings'); } catch {}
-  S.saved = settingsOf(settings);
+  let got = {};
+  try { got = await api('settings'); } catch {}
+  S.saved = settingsOf(got && got.settings ? got.settings : got);
   S.form = { ...S.saved, match_modes: S.saved.match_modes.slice() };
   view.innerHTML = '';
   view.append(h('header', 'dwp-head', '<div class="dwp-head__t"><h1>Match</h1><p class="sub">Choose what gets snapped to the map, and fix a journey when it guessed wrong.</p></div>'));
