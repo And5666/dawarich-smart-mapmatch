@@ -34,11 +34,12 @@
 .mm-filters label{display:flex;flex-direction:column;gap:4px;font-size:var(--t-xs);font-weight:500;color:var(--text-2)}
 .mm-filters input,.mm-filters select{min-height:36px;padding:0 10px;border:1px solid var(--line-strong);border-radius:var(--r-btn);background:var(--surface-1);color:var(--text);font:400 var(--t-sm)/1 var(--font-ui)}
 .mm-rows{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
-.mm-row{display:grid;grid-template-columns:minmax(130px,1.1fr) minmax(150px,1.5fr) 92px 88px;align-items:center;gap:12px;padding:10px 6px;border-top:1px solid var(--line);cursor:pointer}
+.mm-row{display:grid;grid-template-columns:170px minmax(140px,1fr) 92px 88px;align-items:center;gap:12px;padding:10px 6px;border-top:1px solid var(--line);cursor:pointer}
 .mm-row:first-child{border-top:0}
 .mm-row:hover{background:color-mix(in srgb,var(--text) 4%,transparent)}
 .mm-row__when b{display:block;font-size:var(--t-sm);font-weight:600;color:var(--text)}
 .mm-row__when span{display:block;font-size:var(--t-xs);color:var(--text-3)}
+.mm-row__modes{justify-self:start}
 .mm-row__modes .dw-chips{margin:0;flex-wrap:wrap}
 .mm-row__modes .dw-chip{font-size:var(--t-xs)}
 .mm-badge{display:inline-flex;align-items:center;justify-content:center;padding:3px 9px;border-radius:var(--r-pill);font-size:var(--t-xs);font-weight:600;white-space:nowrap;background:var(--surface-2);color:var(--text-2)}
