@@ -1,7 +1,7 @@
 """Read GPS fixes from a Dawarich CSV export or the Dawarich points API.
 
 Every reader returns the same normalized dict:
-{"lat", "lon", "timestamp", "accuracy", "velocity", "altitude", "tracker_id", "id"}
+{"lat", "lon", "timestamp", "accuracy", "velocity", "altitude", "battery", "tracker_id", "id"}
 Missing numeric fields are None.
 """
 from __future__ import annotations
@@ -33,6 +33,7 @@ def normalize(p: dict[str, Any]) -> dict[str, Any] | None:
         "accuracy": _num(p.get("accuracy", p.get("horizontal_accuracy"))),
         "velocity": _num(p.get("velocity", p.get("speed"))),
         "altitude": _num(p.get("altitude")),
+        "battery": _num(p.get("battery")),
         "tracker_id": (p.get("tracker_id") or p.get("device_id") or "") or "",
         "id": p.get("id"),
     }

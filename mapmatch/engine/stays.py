@@ -83,6 +83,47 @@ def _trim(fixes: list[dict[str, Any]], i: int, j: int) -> tuple[int, int]:
     return i, j
 
 
+TRIM_DENSE_S = 10      # only a fix this close in time to the next one in is the way in (or out), not wander
+TRIM_MAX_KMH = 30.0    # ...at a pace someone slowing into a stop goes: faster is a GPS jump the stop hides
+
+
+def _trim_wide(fixes: list[dict[str, Any]], i: int, j: int, min_n: int, min_s: int) -> tuple[int, int]:
+    """A wide stop (dwell, milling) without the way in and out of it.
+
+    The run grows from its first fix, and its running centre follows you in: on a
+    ride that slows into a stop, the first fix of the run can be 150-200 m short of
+    where you stood (engine 2.12.8: the last half-minute of riding
+    put into the stop, and the line jumped straight to its dot and back). An edge fix
+    is the way in when it is beyond a stay's reach of the centre (STAY_RADIUS_M, more
+    for a fix the phone was unsure of) and the phone was logging densely there
+    (TRIM_DENSE_S to the next fix in) at an approach's pace (TRIM_MAX_KMH): fixes a
+    minute apart wandering 60-100 m round a tent are the stop itself, and
+    a 100 m jump in a few seconds as you arrive is scatter the stop rightly hides. The centre is worked out again after each
+    trim; a stop that would no longer be one (min_n fixes, min_s) is kept whole."""
+    def far(c: tuple[float, float], p: dict[str, Any]) -> bool:
+        r = STAY_RADIUS_M + min(30.0, max(0.0, (p.get("accuracy") or 0.0) - 20.0))
+        return haversine(c[0], c[1], p["lat"], p["lon"]) > r
+
+    def way(p: dict[str, Any], q: dict[str, Any]) -> bool:
+        dt = q["timestamp"] - p["timestamp"]
+        return 0 < dt <= TRIM_DENSE_S and haversine(p["lat"], p["lon"], q["lat"], q["lon"]) / dt * 3.6 <= TRIM_MAX_KMH
+
+    a, b = i, j
+    while b - a > 2:
+        c = _mean(fixes[a:b])
+        x, y = a, b
+        while y - x > 2 and far(c, fixes[x]) and way(fixes[x], fixes[x + 1]):
+            x += 1
+        while y - x > 2 and far(c, fixes[y - 1]) and way(fixes[y - 2], fixes[y - 1]):
+            y -= 1
+        if (x, y) == (a, b):
+            break
+        a, b = x, y
+    if b - a < min_n or fixes[b - 1]["timestamp"] - fixes[a]["timestamp"] < min_s:
+        return i, j
+    return a, b
+
+
 def centroid(fixes: list[dict[str, Any]]) -> tuple[float, float]:
     """Accuracy-weighted centre of a stay."""
     wsum = lat = lon = 0.0
@@ -127,7 +168,7 @@ def find_dwells(fixes: list[dict[str, Any]]) -> list[tuple[int, int]]:
             j += 1
         dur = fixes[j - 1]["timestamp"] - fixes[i]["timestamp"]
         if j - i >= 3 and dur >= DWELL_MIN_S and path / dur * 3.6 <= DWELL_MAX_KMH and not drifts(fixes[i:j]):
-            runs.append((i, j))
+            runs.append(_trim_wide(fixes, i, j, 3, DWELL_MIN_S))
             i = j
             continue
         i += 1
@@ -171,7 +212,7 @@ def find_milling(fixes: list[dict[str, Any]]) -> list[tuple[int, int]]:
         j = end
         if k >= MILL_MIN_FIXES and fixes[j - 1]["timestamp"] - fixes[i]["timestamp"] >= MILL_MIN_S \
                 and not drifts(fixes[i:j]):
-            runs.append((i, j))
+            runs.append(_trim_wide(fixes, i, j, MILL_MIN_FIXES, MILL_MIN_S))
             i = j
             continue
         i += 1

@@ -1,0 +1,12 @@
+Third-party files in web/lib (served as they are):
+
+pmtiles.js        PMTiles 4.5.0, https://github.com/protomaps/PMTiles, BSD-3-Clause.
+basemaps.js       @protomaps/basemaps 5.7.2, https://github.com/protomaps/basemaps, BSD-3-Clause (style code).
+sprites/v4/       Protomaps basemaps-assets sprites (light, dark), https://github.com/protomaps/basemaps-assets, CC0-1.0.
+fonts/            Noto Sans (Regular, Medium, Italic) glyph ranges for Latin, Greek and Cyrillic, from Protomaps
+                  basemaps-assets; SIL Open Font License 1.1 (fonts/OFL.txt). Other ranges are answered with an empty
+                  glyph set by the server; to label other scripts, copy the full font folders from basemaps-assets here.
+maplibre-gl.js/.css  MapLibre GL JS 4.7.1, BSD-3-Clause. Not stored here: the image build copies it from
+                  mapmatch/portal/static/vendor/ (same file the mapmatch portal uses), licence in LICENSE.maplibre there.
+
+Map data (the PMTiles file you configure) is (c) OpenStreetMap contributors, ODbL.

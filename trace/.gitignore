@@ -1,0 +1,6 @@
+# local state of a compose install
+db/
+data/
+valhalla/
+photon/
+*.pmtiles

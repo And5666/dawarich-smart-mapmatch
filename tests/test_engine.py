@@ -77,11 +77,52 @@ def test_split_trips_by_long_stay_and_gap_and_drops_jitter():
     assert [len(t) for t in trips][0] >= len(morning) - 1
 
 
+def _door_to_door(stay_min=40):
+    """A logger writing a fix a minute: drive, a stay that starts 400 m on from the last moving fix, drive on."""
+    a = track([(1000, 0)] * 10, dt=60)                                   # 60 km/h
+    there = offset(a[-1]["lat"], a[-1]["lon"], 400, 0)
+    stay = track([(0, 0)] * stay_min, start=there, t0=a[-1]["timestamp"] + 60, dt=60)
+    off = offset(stay[-1]["lat"], stay[-1]["lon"], 300, 0)
+    b = track([(1000, 0)] * 10, start=off, t0=stay[-1]["timestamp"] + 60, dt=60)
+    return a, stay, b
+
+
+def test_a_trip_runs_from_the_stay_it_leaves_to_the_stay_it_reaches():
+    """The step from the last moving fix to the stay's first fix was in no trip, so it was never matched and
+    Dawarich drew it straight (2.12.7: pushed trips, 170 to 640 m)."""
+    a, stay, b = _door_to_door()
+    trips = split_trips(a + stay + b)
+    assert len(trips) == 2
+    assert trips[0][-1]["timestamp"] == stay[0]["timestamp"], "the arrival fix ends the trip before the stay"
+    assert trips[1][0]["timestamp"] == stay[-1]["timestamp"], "the departure fix starts the trip after it"
+    assert len(trips[0]) == len(a) + 1 and len(trips[1]) == len(b) + 1, "no other stay fix joins a trip"
+
+
+def test_the_stays_edge_fixes_never_make_a_trip_of_their_own():
+    a, stay, _ = _door_to_door()
+    jig = track([(30, 0), (-30, 0)], start=(stay[-1]["lat"], stay[-1]["lon"]), t0=stay[-1]["timestamp"] + 60, dt=60)
+    stay2 = track([(0, 0)] * 40, start=(jig[-1]["lat"], jig[-1]["lon"]), t0=jig[-1]["timestamp"] + 60, dt=60)
+    trips = split_trips(a + stay + jig + stay2)
+    assert len(trips) == 1 and trips[0][-1]["timestamp"] == stay[0]["timestamp"]
+
+
+def test_settled_fixes_are_context_for_the_stay_but_never_part_of_a_trip():
+    """The portal re-splits only what follows its last settled trip. That trip now ends with the stay's first fix;
+    left out of the window, a stay just over the limit fell under it and became the start of the next trip."""
+    a, stay, b = _door_to_door(stay_min=30)                          # exactly the 30 min limit
+    first_unsettled = stay[0]["timestamp"] + 1
+    alone = split_trips([p for p in a + stay + b if p["timestamp"] >= first_unsettled])
+    assert alone[0][0]["timestamp"] == stay[1]["timestamp"], "without context the stay is lost (the old window)"
+    trips = split_trips(a[-3:] + stay + b, only_from=first_unsettled)
+    assert len(trips) == 1
+    assert trips[0][0]["timestamp"] == stay[-1]["timestamp"] and len(trips[0]) == len(b) + 1
+
+
 def test_a_trip_ends_where_the_person_stopped():
     """The fixes recorded where a trip stopped used to belong to no trip at all:
     the line stopped at the last fix while still moving, so the points on the
     corner read as ones the matcher had missed, matched or not."""
-    from mapmatch.engine.trips import EDGE_M
+    EDGE_M = 500.0   # 2.13.0's bound on the edge fix; ours (2.12.7) joins it under the trip's own gap/teleport limits
     drive = track(DRIVE)
     corner = track([(170, 20)], start=(drive[-1]["lat"], drive[-1]["lon"]),
                    t0=drive[-1]["timestamp"] + 30)          # 171 m on, 30 s later: parking
@@ -758,6 +799,16 @@ def test_a_detour_a_car_must_make_is_kept_but_a_trail_route_is_not(fake_valhalla
     assert fill(a, [], b, "drive")["kind"] == "filled", "an ordinary route is kept"
 
 
+def test_gps_kept_point_for_point_is_not_a_doubt():
+    from mapmatch.engine.api import _unsure_km
+    dense = [[LAT0, LON0 + k * 0.0005, T0 + 30 * k, 1] for k in range(20)]          # 33 m steps
+    sparse = [[LAT0, LON0 + k * 0.01, T0 + 300 * k, 1] for k in range(3)]           # 650 m steps
+    seg = lambda kind, coords, km: [{"mode": "walk", "pieces": [{"kind": kind, "coords": coords, "km": km}]}]
+    assert _unsure_km(seg("raw", dense, 0.62)) == 0
+    assert _unsure_km(seg("raw", sparse, 1.3)) > 1.2
+    assert _unsure_km(seg("straight", sparse[:2], 0.65)) == 0.65
+
+
 def test_a_routed_gap_keeps_the_times_of_the_fixes_along_it():
     """About 900 m in the first minute, 100 m in the second: the line passes
     the middle fix at its own time, not where an even speed would put it."""
@@ -860,6 +911,27 @@ def test_kept_gps_is_not_drawn_through_fixes_the_phone_was_unsure_of(fake_valhal
     fake_valhalla.fail_route = True
     pc = _filled(a, [m1, m2], b, "walk", "fill", 2)
     assert pc["kind"] == "raw" and len(pc["coords"]) == 3, "the poor fix is left out, the good one kept"
+
+
+def test_an_hour_ambling_about_is_kept_not_replaced_by_a_route(fake_valhalla):
+    """A walk onto open ground, then forty minutes wandering up and down at a
+    stroll. Far longer than the way it went, but slow even at that length: the record,
+    not scatter. A zigzag at walking pace still gives way to the route."""
+    from mapmatch.engine.assemble import _filled
+    fake_valhalla.route_detour = 1.6                      # no path fits the fixes: GPS is kept
+    walk = track([(0, 40)] * 10, dt=33)                   # 400 m north
+    amble = track(([(24.5, 0)] * 5 + [(-24.5, 0)] * 5) * 6, start=(walk[-1]["lat"], walk[-1]["lon"]),
+                  t0=walk[-1]["timestamp"] + 40, dt=40)   # 40 min up and down 120 m, ~2.2 km/h
+    fixes = walk + amble
+    pc = _filled(fixes[0], fixes[1:-1], fixes[-1], "walk", "fill", len(fixes) - 2, pace=5.0)
+    assert pc["kind"] == "raw" and len(pc["coords"]) == len(fixes), "every fix kept"
+
+    def at(east, north, dt):
+        lat, lon = offset(LAT0, LON0, east, north)
+        return {"lat": lat, "lon": lon, "timestamp": T0 + dt, "accuracy": 12.0}
+    zz = [at(40, 60, 60), at(80, -60, 120), at(120, 60, 180), at(160, -60, 240)]      # 360 m of line in 5 min
+    zig = _filled(at(0, 0, 0), zz, at(200, 0, 300), "walk", "fill", 4, pace=5.0)
+    assert zig["kind"] == "filled" and zig.get("scatter"), "a zigzag at walking pace is still scatter"
 
 
 def test_kept_gps_loses_the_fixes_nobody_could_have_walked_to():
@@ -982,6 +1054,292 @@ def test_a_straight_line_through_buildings_is_not_drawn(monkeypatch):
     assert not segs[0]["pieces"][0].get("unlinked"), "across a square it is"
 
 
+# ---------------------------------------------------------------- 2.12.2
+def _kept(mode, coords):
+    return [{"mode": mode, "pieces": [{"kind": "recorded", "coords": coords, "n_in": len(coords), "km": 1.0}]}]
+
+
+def test_a_gps_jump_over_twice_the_top_speed_is_not_drawn(fake_valhalla):
+    """28 km in 80 s abroad (no map to catch it) was drawn as a straight line; the hop is cut and, nothing routing it, left unlinked."""
+    from mapmatch.engine import assemble
+    fake_valhalla.fail_route = True
+    a = [[LAT0, LON0 + k * 0.0003, T0 + 5 * k, 1] for k in range(4)]            # few fixes: the old rules (10 hops, 3 min) never fire
+    far_lat = LAT0 + 0.25                                    # 28 km north
+    b = [[far_lat, LON0 + k * 0.0003, T0 + 80 + 5 * k, 1] for k in range(4)]
+    segs = _kept("drive", a + b)
+    assemble.unlink(segs)
+    kinds = [(p["kind"], bool(p.get("unlinked"))) for p in segs[0]["pieces"]]
+    assert kinds == [("recorded", False), ("straight", True), ("recorded", False)]
+
+
+def test_a_fast_but_possible_hop_stays_in_the_line(fake_valhalla):
+    from mapmatch.engine import assemble
+    fake_valhalla.fail_route = True
+    # a motorway drive logged every 30 s, 1 km apart (120 km/h): fast, but a car does it
+    fast = [[LAT0 + k * 0.009, LON0, T0 + 30 * k, 1] for k in range(12)]
+    segs = _kept("drive", fast)
+    assemble.unlink(segs)
+    assert [p["kind"] for p in segs[0]["pieces"]] == ["recorded"]
+    # the same kilometre in 5 s (720 km/h) is a jump
+    jump = fast[:6] + [[c[0], c[1], c[2] - 25 * (k > 5), 1] for k, c in enumerate(fast[6:], start=6)]
+    jump[6] = [fast[6][0], fast[6][1], fast[5][2] + 5, 1]
+    jump = jump[:7] + [[c[0], c[1], jump[6][2] + 30 * (k + 1), 1] for k, c in enumerate(fast[7:])]
+    segs = _kept("drive", jump)
+    assemble.unlink(segs)
+    assert any(p.get("unlinked") for p in segs[0]["pieces"])
+
+
+def test_one_fix_out_and_back_faster_than_anyone_can_move_is_dropped(fake_valhalla):
+    from mapmatch.engine import assemble
+    pts = [[LAT0, LON0 + k * 0.0001, T0 + 2 * k, 1] for k in range(8)]
+    spike = list(pts)
+    spike[4] = [LAT0 + 0.0009, pts[4][1], pts[4][2], 1]       # 100 m out and back in 4 s: 180 km/h on foot
+    segs = _kept("walk", spike)
+    assemble.unlink(segs)
+    got = [c for p in segs[0]["pieces"] for c in p["coords"]]
+    assert len(got) == 7 and all(abs(c[0] - LAT0) < 1e-6 for c in got)
+    # a real turn (the neighbours are far apart) is not a spike
+    turn = [[LAT0, LON0 + k * 0.0004, T0 + 2 * k, 1] for k in range(4)] + [[LAT0 + 0.0009, LON0 + 4 * 0.0004, T0 + 8, 1]] + \
+           [[LAT0 + 0.0018, LON0 + (5 + k) * 0.0004, T0 + 10 + 2 * k, 1] for k in range(3)]
+    segs = _kept("walk", turn)
+    assemble.unlink(segs)
+    assert sum(len(p["coords"]) for p in segs[0]["pieces"]) == len(turn)
+
+
+def test_a_train_hole_is_never_drawn_along_a_road(fake_valhalla, monkeypatch):
+    """The first km out of a station: no rail line fitted, so a drive route was drawn inside the train."""
+    from mapmatch.engine import fill as F
+    a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
+    lat, lon = offset(LAT0, LON0, 1000, 0)
+    b = {"lat": lat, "lon": lon, "timestamp": T0 + 40}       # 1 km in 40 s: a train pace
+    monkeypatch.setattr(F, "rail_path", lambda *_: None)
+    monkeypatch.setattr(F, "at_station", lambda *_a, **_k: True)
+    r = F.fill(a, [], b, "train")
+    assert r["kind"] == "straight" and not r.get("via")
+    # the walk out of a station inside a train part (its edges are filled as walks) may not become a drive either
+    r = F.fill(a, [], b, "walk", rails=True)
+    assert r["kind"] == "straight" and not r.get("via")
+    # the same hole in a drive is still routed by road
+    assert F.fill(a, [], b, "drive")["kind"] == "filled"
+
+
+def test_a_pinned_time_cannot_make_a_stretch_faster_than_the_mode(fake_valhalla):
+    from mapmatch.engine.assemble import timed
+    from mapmatch.engine.geo import haversine
+    coords = [offset(LAT0, LON0, 100 * k, 40 * (k % 2)) for k in range(21)]    # 2 km in 200 s: 36 km/h by bike (a zigzag, so none is simplified away)
+    mid = offset(LAT0, LON0, 1000, 0)
+    via = [{"lat": mid[0], "lon": mid[1], "timestamp": T0 + 10}]           # a fix says the line was at 1 km after 10 s: 360 km/h
+    pts = timed(coords, T0, T0 + 200, via, 50.0)
+    top = max(haversine(a[0], a[1], b[0], b[1]) / max(b[2] - a[2], 1e-6) * 3.6 for a, b in zip(pts, pts[1:]))
+    assert top <= 50.0 + 1e-6
+    free = timed(coords, T0, T0 + 200, via)
+    assert max(haversine(a[0], a[1], b[0], b[1]) / max(b[2] - a[2], 1e-6) * 3.6 for a, b in zip(free, free[1:])) > 100
+
+
+def _seg(mode, coords, kind="recorded"):
+    return {"mode": mode, "forced": False, "profile": None, "n_fixes": len(coords),
+            "pieces": [{"kind": kind, "coords": [list(c) for c in coords], "n_in": len(coords), "km": 0.0}]}
+
+
+def test_the_steps_out_of_a_stop_take_their_time_from_the_stop(fake_valhalla):
+    """Engine 2.12.4: the phone records little while you stand still, so the first fix away from a stop is often
+    100 m from its dot a second or two after the stop's last fix. The seam ran at 30-80 km/h on foot (trips
+    refused at push). The steps now take the time they need at the usual pace, out of the stop."""
+    from mapmatch.engine.assemble import connect, stay_pieces
+    from mapmatch.engine.geo import haversine
+    stop = [{"lat": LAT0, "lon": LON0, "timestamp": T0 + 60 * k} for k in range(11)]        # 10 min stood still
+    out = [offset(LAT0, LON0, 0, 100 + 5 * k) for k in range(10)]
+    walk = _seg("walk", [(la, lo, T0 + 602 + 4 * k, 1) for k, (la, lo) in enumerate(out)])   # 100 m off, 2 s later
+    segs = connect([{"mode": "stay", "forced": False, "profile": None, "n_fixes": 11, "pieces": stay_pieces(stop)}, walk], "fill")
+    stay, moving = segs
+    seam = moving["pieces"][0]["coords"]
+    v = max(haversine(a[0], a[1], b[0], b[1]) / max(b[2] - a[2], 1e-6) * 3.6 for a, b in zip(seam, seam[1:]))
+    assert v <= 6.0, f"{v:.0f} km/h out of the stop"
+    left = stay["pieces"][-1]["coords"][-1][2]
+    assert T0 + 500 <= left < T0 + 540 and abs(seam[0][2] - left) < 1e-6, "the stop ends when the steps begin"
+    # and the steps into a stop the same way: the stop starts when you get there
+    into = _seg("walk", [(la, lo, T0 - 40 + 4 * k, 1) for k, (la, lo) in enumerate(reversed(out))])
+    stop2 = [{"lat": LAT0, "lon": LON0, "timestamp": T0 + 60 * k} for k in range(11)]
+    segs = connect([into, {"mode": "stay", "forced": False, "profile": None, "n_fixes": 11, "pieces": stay_pieces(stop2)}], "fill")
+    seam = segs[0]["pieces"][-1]["coords"]
+    v = max(haversine(a[0], a[1], b[0], b[1]) / max(b[2] - a[2], 1e-6) * 3.6 for a, b in zip(seam, seam[1:]))
+    assert v <= 6.0 and abs(segs[1]["pieces"][0]["coords"][0][2] - seam[-1][2]) < 1e-6
+    # a stop never gives more than half its time
+    short = [{"lat": LAT0, "lon": LON0, "timestamp": T0 + 30 * k} for k in range(3)]          # a 60 s stop
+    walk = _seg("walk", [(la, lo, T0 + 62 + 4 * k, 1) for k, (la, lo) in enumerate(out)])
+    stay, _ = connect([{"mode": "stay", "forced": False, "profile": None, "n_fixes": 3, "pieces": stay_pieces(short)}, walk], "fill")
+    assert stay["pieces"][-1]["coords"][-1][2] >= T0 + 30
+
+
+def test_a_move_between_two_stops_is_not_part_of_the_stop(fake_valhalla):
+    """Engine 2.12.10: 280 m walked between two stops was kept in the second stop's segment and went out
+    in the point stream as 'stay', so the push kept the recorded fixes along it and Dawarich drew them straight."""
+    from mapmatch.engine.assemble import connect, stay_pieces, stream
+    one = [{"lat": LAT0, "lon": LON0, "timestamp": T0 + 60 * k} for k in range(6)]
+    there = offset(LAT0, LON0, 280, 0)
+    two = [{"lat": there[0], "lon": there[1], "timestamp": T0 + 600 + 60 * k} for k in range(6)]
+    segs = connect([{"mode": "stay", "forced": False, "profile": None, "n_fixes": 6, "pieces": stay_pieces(one)},
+                    {"mode": "stay", "forced": False, "profile": None, "n_fixes": 6, "pieces": stay_pieces(two)}], "fill")
+    assert [s["mode"] for s in segs] == ["stay", "stay"]
+    seam = [pc for pc in segs[1]["pieces"] if pc["kind"] != "stay"]
+    assert seam and all(pc["mode"] == "walk" for pc in seam)
+    pts = stream(segs)
+    between = [p for p in pts if T0 + 300 < p["timestamp"] <= T0 + 600]
+    assert between and all(p["mode"] == "walk" for p in between), "the move is moving in the stream"
+    assert all(p["mode"] == "stay" for p in pts if p["timestamp"] <= T0 + 300)
+
+
+def test_a_fast_seam_beside_a_train_is_more_of_the_train(fake_valhalla, monkeypatch):
+    """Engine 2.12.4: the train's last 400 m into a station, 30 km/h, was drawn as a straight 'walk'."""
+    from mapmatch.engine import fill as F
+    from mapmatch.engine.assemble import connect
+    monkeypatch.setattr(F, "rail_path", lambda a, b: [(a["lat"], a["lon"]), (b["lat"], b["lon"])])
+    ride = _seg("train", [(*offset(LAT0, LON0, -2000 + 200 * k, 0), T0 + 10 * k, 1) for k in range(11)], "matched")
+    end = offset(LAT0, LON0, 400, 0)
+    walk = _seg("walk", [(end[0], end[1] + 0.00001 * k, T0 + 147 + 30 * k, 1) for k in range(5)])
+    train, foot = connect([ride, walk], "fill")
+    assert train["pieces"][-1]["coords"][-1][2] == T0 + 147, "the seam belongs to the train"
+    assert foot["pieces"][0]["kind"] == "recorded"
+
+
+def test_his_own_fixes_left_unjoined_do_not_stop_a_push():
+    """Engine 2.12.4: a GPS jump abroad (27 km in 3 min) is two recorded fixes, already in Dawarich as they are."""
+    from mapmatch.portal.push import speed_problems
+    far = offset(LAT0, LON0, 27000, 0)
+    pts = [{"lat": LAT0, "lon": LON0 + 0.0001 * k, "timestamp": T0 + 10 * k, "mode": "drive", "kind": "recorded", "inserted": False}
+           for k in range(3)]
+    pts.append({"lat": far[0], "lon": far[1], "timestamp": T0 + 200, "mode": "drive", "kind": "straight", "inserted": False})
+    assert speed_problems(pts) == []
+    # what the matcher makes up across the same jump is still refused
+    made = pts[:3] + [{**pts[3], "kind": "filled", "inserted": True}]
+    assert len(speed_problems(made)) == 1
+
+
+def test_valhalla_not_answering_is_an_outage_not_a_trace_without_roads(monkeypatch):
+    """Engine 2.12.8: Valhalla was killed mid re-match; every 'no road fits' fallback took the refused
+    connections for an answer and trips came back as raw GPS. Not answering must fail the match."""
+    import pytest
+    monkeypatch.setattr(valhalla, "_cache_path", lambda path, body: None)
+    valhalla.configure("http://127.0.0.1:9")                 # nothing listens there
+    try:
+        with pytest.raises(valhalla.ValhallaDown):
+            valhalla.post("/trace_attributes", {"shape": []}, timeout=2)
+        assert not issubclass(valhalla.ValhallaDown, valhalla.ValhallaError)
+        pts = track(WALK + DRIVE)
+        with pytest.raises(valhalla.ValhallaDown):
+            match_trip(pts)
+    finally:
+        valhalla.configure(None)
+
+
+def test_a_wide_stop_starts_where_you_stood_not_on_the_way_in():
+    """Engine 2.12.9: riding into a shop, the wide-stop finders (dwell, milling) grew
+    the stop from a fix still 160-200 m out on the road, so the last half-minute of the ride became part
+    of the stop and the line jumped straight to the stop's dot and back."""
+    from mapmatch.engine.stays import centroid, find_dwells, find_milling
+    from mapmatch.engine.geo import haversine
+    # 20 s riding north at 18 km/h (10 m every 2 s), slowing over the last 100 m, then 16 min inside a
+    # shop: positions every 10 s scattered 20-75 m round the spot (indoors), then riding away north.
+    ride_in = [(0, 10)] * 20 + [(0, 6)] * 10 + [(0, 3)] * 10
+    pts = track(ride_in, dt=2)
+    shop = offset(pts[-1]["lat"], pts[-1]["lon"], 0, 30)
+    ring = [(0, 0), (20, 20), (-30, 10), (10, -25), (40, 40), (-50, -20), (25, 0), (-15, 35), (60, -30), (-20, -45)]
+    t = pts[-1]["timestamp"]
+    for k in range(96):
+        e, n = ring[k % len(ring)]
+        t += 10
+        lat, lon = offset(shop[0], shop[1], e * 1.2, n * 1.2)
+        pts.append({"lat": lat, "lon": lon, "timestamp": t, "accuracy": 8.0, "velocity": None, "altitude": None, "tracker_id": "t"})
+    pts += track([(0, 10)] * 20, start=(pts[-1]["lat"], pts[-1]["lon"]), t0=t + 2, dt=2)[1:]
+    found = find_dwells(pts) + find_milling(pts)
+    assert found, "the shop is a stop"
+    for a, b in found:
+        c = centroid(pts[a:b])
+        for p in (pts[a], pts[b - 1]):
+            assert haversine(c[0], c[1], p["lat"], p["lon"]) <= 80.0
+    labels, _, _ = label(pts)
+    # the ride in is a ride up to the last 60 m before the shop
+    first_stop = labels.index("stay")
+    assert haversine(shop[0], shop[1], pts[first_stop]["lat"], pts[first_stop]["lon"]) <= 80.0
+
+
+def test_near_rail_edge_windows_cannot_pull_a_fix_onto_the_rail(monkeypatch):
+    """Engine 2.12.11: at the start of a trip the 5-fix smoothing window is only 3 fixes, so one fix
+    off the rail followed by two on it was counted as on the rail."""
+    from mapmatch.engine import modes, railnet
+    on = {0: False, 1: True, 2: True, 3: True, 4: True, 5: True}
+    fixes = [{"lat": LAT0, "lon": LON0 + 0.001 * i, "timestamp": T0 + 30 * i} for i in range(6)]
+    monkeypatch.setattr(modes.rail, "nearest", lambda la, lo: {"dist": 0.0 if on[round((lo - LON0) / 0.001)] else 500.0})
+    monkeypatch.setattr(railnet, "distance", lambda la, lo: 1e9)
+    assert modes.near_rail(fixes) == [False, True, True, True, True, True]
+    assert modes.near_rail(fixes[::-1]) == [True, True, True, True, True, False]
+    # inside the array the smoothing still bridges one fix missing from the rail shapes
+    on.update({0: True, 1: True, 2: False, 3: True, 4: True, 5: True})
+    assert modes.near_rail(fixes) == [True] * 6
+
+
+def test_a_slow_walk_beside_a_train_is_not_folded_into_it(monkeypatch):
+    """Engine 2.12.11: a 3-fix walk to the platform is shorter than a run may be and was merged into the train."""
+    from mapmatch.engine import modes
+    fixes = [{"lat": LAT0, "lon": LON0 + 0.00005 * i, "timestamp": T0 + 30 * i, "velocity": 1.2} for i in range(3)]
+    fixes += [{"lat": LAT0, "lon": LON0 + 0.00015 + 0.004 * k, "timestamp": T0 + 90 + 30 * k, "velocity": 25.0} for k in range(1, 12)]
+    labels = ["walk"] * 3 + ["train"] * 11
+    modes._merge_short(fixes, labels, [False] * len(fixes))
+    assert labels == ["walk"] * 3 + ["train"] * 11
+
+
+def _walk_then_train_start(n_walk=6, n_train=40):
+    """Synthetic trip start: a slow walk of `n_walk` fixes towards a rail line, then fast fixes along the line."""
+    fixes = [{"lat": LAT0, "lon": LON0 + 0.0009 * i, "timestamp": T0 + 30 * i, "accuracy": 10.0, "velocity": None,
+              "altitude": None, "tracker_id": "t"} for i in range(n_walk)]
+    for k in range(n_train):
+        fixes.append({"lat": LAT0, "lon": LON0 + 0.0009 * n_walk + 0.01 * k, "timestamp": T0 + 30 * (n_walk + k),
+                      "accuracy": 10.0, "velocity": None, "altitude": None, "tracker_id": "t"})
+    return fixes
+
+
+def _rail_from(monkeypatch, lon_start):
+    """A made-up rail line along the latitude of LAT0 that starts at `lon_start` and runs east."""
+    from mapmatch.engine import rail, railnet
+    from mapmatch.engine.geo import cumulative, haversine
+    line = [(LAT0, lon_start), (LAT0, lon_start + 1.0)]
+
+    def nearest(la, lo):
+        return {"shape": 0, "seg": 0, "t": 0.0, "dist": haversine(la, lo, LAT0, min(max(lo, lon_start), lon_start + 1.0))}
+    monkeypatch.setattr(rail, "nearest", nearest)
+    monkeypatch.setattr(rail, "shape_line", lambda si: line)
+    monkeypatch.setattr(rail, "shape_cum", lambda si: cumulative(line))
+    monkeypatch.setattr(railnet, "distance", lambda la, lo: 1e9)
+
+
+def test_a_trip_starting_with_a_short_walk_to_the_line_is_not_labelled_train(monkeypatch):
+    """Rule: when a trip starts a few fixes away from the rail line and the first fixes are a slow walk, those
+    fixes stay a walk; the train begins where the track reaches the line."""
+    _rail_from(monkeypatch, LON0 + 0.0009 * 6)
+    fixes = _walk_then_train_start()
+    labels, _, _ = label(fixes)
+    rs = runs(labels)
+    assert rs[0][0] == "walk" and rs[0][1] == 0, rs
+    assert rs[1][0] == "train" and rs[1][1] <= 6, rs
+
+
+def test_a_trip_starting_with_a_walk_has_no_train_piece_off_the_rail(fake_valhalla, monkeypatch):
+    """Rule: after matching, every piece of a train segment lies within 60 m of the rail line, and the walk at
+    the start is its own walk segment."""
+    from mapmatch.engine import rail
+    _rail_from(monkeypatch, LON0 + 0.0009 * 6)
+    out = match_trip(_walk_then_train_start())
+    segs = out["segments"]
+    assert segs[0]["mode"] == "walk"
+    for s in segs:
+        if s["mode"] != "train":
+            continue
+        for pc in s["pieces"]:
+            for c in pc["coords"]:
+                nr = rail.nearest(c[0], c[1])
+                assert nr and nr["dist"] <= 60, (c, nr)
+
+
 # ---------------------------------------------------------------- drive vs cycle
 def test_a_bike_descending_is_not_a_drive():
     """Above cycling speed for a few seconds is a descent, not a car."""
@@ -1036,18 +1394,14 @@ def test_a_doppler_reading_is_only_believed_when_the_ground_agrees():
     assert device_peak_kmh(first) == 0.0
 
 
-def test_a_stretch_no_walk_could_cover_is_not_a_walk():
-    """A 507 m step in 42 s is 43 km/h: the gap could not have been walked, so it
-    was refused, then hidden — a trip with a hole and 'cannot be routed'."""
-    from mapmatch.engine.modes import label
-    walk = track([(40, 0)] * 6, dt=40)
-    jump = [{"lat": walk[-1]["lat"] - 0.0045, "lon": walk[-1]["lon"],
-             "timestamp": walk[-1]["timestamp"] + 42, "accuracy": 25.0}]
-    more = track([(8, 0)] * 4, start=(jump[0]["lat"], jump[0]["lon"]),
-                 t0=jump[0]["timestamp"] + 40, dt=40)
-    labels, forced, _ = label(walk + jump + more)
-    assert "drive" in labels or "cycle" in labels, "the impossible step is not walking"
-    assert labels[0] == "walk" and labels[-1] == "walk", "the walking either side is untouched"
+def test_a_fast_gps_interval_does_not_cut_a_walk_into_drive_bits():
+    """2.13.1: 2.13.0's `_impossible_steps` relabelled any interval faster than the label's limit to
+    the next mode up. On a phone logging every second one interval in ten jumps 6 m (22 km/h): that cut
+    real trips into dozens of 2-fix cycle and drive bits (rides with a device record gained drive).
+    A walk stays a walk."""
+    steps = ([(0, 1.2)] * 9 + [(0, 6.0)]) * 12          # 1 Hz, about 6 km/h, every tenth interval 22 km/h
+    labels, _, _ = label(track(steps, dt=1))
+    assert set(labels) == {"walk"}, sorted(set(labels))
 
 
 def test_an_ordinary_walk_is_all_walk():
@@ -1058,19 +1412,164 @@ def test_an_ordinary_walk_is_all_walk():
 
 
 
-def test_a_long_excursion_up_the_road_and_back_is_a_journey_not_a_glitch():
-    """A receiver's excursion is bounded: it wanders tens of metres and comes
-    back to where it was. Half a kilometre up the road and back in a minute, and
-    on somewhere else afterwards, is a vehicle going somewhere — even when the
-    track either side is creeping and the pace looks like a spike. Dropping it
-    cut the corner instead of following the road."""
+def test_a_lone_fix_far_off_a_creeping_track_is_still_a_spike():
+    """2.13.0 kept an out-and-back that added more than 300 m of path as a journey. 2.13.1 does not:
+    on a real history the only trip it changed was one where a stray fix ~110 m off a stop (and back) was kept
+    and the stop became a 0.7 km walk out to it. The fixture here (270 m out, back 100 m on, in 77 s) is
+    still dropped as a spike."""
     from mapmatch.engine.clean import clean
     step = 1 / 111_320.0
     def at(north, k):
         return {"lat": LAT0 + north * step, "lon": LON0, "timestamp": T0 + 40 * k, "accuracy": 12}
-    # creeping, 270 m up the road, back down to a different place, then on
     run = [at(0, k) for k in range(4)] + [at(270, 4)] + [at(100, k) for k in range(5, 9)]
     _, dropped = clean(run, jitter=True)
-    assert not dropped, "564 m of path in 77 s is not the receiver wandering"
-    # (a short hop out and back is still dropped: see
-    # test_one_fix_that_jumps_off_a_walk_and_back_is_dropped)
+    assert [p["timestamp"] for p in dropped] == [T0 + 160]
+
+
+def test_a_mountain_bike_descent_held_above_40_is_still_a_ride(fake_valhalla):
+    """2.13.1 does not take 'a road speed held for a minute' as proof of a car (2.13.0 did): a
+    mountain-bike ride had its 2.8 km descent drawn as a drive. Two minutes at 42 km/h amid
+    ordinary riding is a bike downhill."""
+    from mapmatch.engine.api import _choose_road
+    pts = track([(0, 50)] * 20 + [(0, 117)] * 12 + [(0, 50)] * 20, dt=10)     # 18 km/h, 2 min at 42, 18
+    mode, _ = _choose_road(pts, "cycle")
+    assert mode == "cycle"
+
+
+def test_a_short_car_gap_with_no_car_route_takes_the_walking_route(fake_valhalla, monkeypatch):
+    """2.13.0 dropped the walking-profile fallback for every mode. Kept in 2.13.1: without it the gap
+    is a straight line through the houses (on a real history one drive lost 1.5 km of route)."""
+    def post(path, body, timeout=120.0):
+        if path == "/route" and body.get("costing") == "auto":
+            raise valhalla.ValhallaError("HTTP 400: no route")
+        return fake_valhalla(path, body, timeout)
+    monkeypatch.setattr(valhalla, "post", post)
+    a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
+    lat, lon = offset(LAT0, LON0, 150, 0)                   # a hop (under HOLE_M), with a fix between
+    mid = {"lat": offset(LAT0, LON0, 75, 5)[0], "lon": offset(LAT0, LON0, 75, 5)[1], "timestamp": T0 + 15}
+    b = {"lat": lat, "lon": lon, "timestamp": T0 + 30}
+    out = fill(a, [mid], b, "drive")
+    assert out["kind"] == "filled", out.get("why")
+
+
+# ---------------------------------------------------------------- water (2.13.2)
+def _dock(monkeypatch, west_m=40.0, east_m=100.0, south_m=-1e9, bridge_n=None):
+    """Water between west_m and east_m metres east of LON0 (a dock running north-south), optionally a bridge
+    across it at bridge_n metres north of LAT0. The real ground module answers, from this map."""
+    from mapmatch.engine import ground
+    kx = 111320.0 * math.cos(math.radians(LAT0))
+
+    def wet(lat, lon):
+        e, n = (lon - LON0) * kx, (lat - LAT0) * 110540.0
+        on_bridge = bridge_n is not None and abs(n - bridge_n) <= ground.BRIDGE_M
+        return west_m <= e <= east_m and n >= south_m and not on_bridge
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(ground, "wet", wet)
+    return wet
+
+
+def _wline(points_m, t0=T0, dt=10):
+    """[[lat, lon, ts, is_fix]] through (east, north) metres from (LAT0, LON0)."""
+    out = []
+    for k, (e, n) in enumerate(points_m):
+        lat, lon = offset(LAT0, LON0, e, n)
+        out.append([lat, lon, t0 + dt * k, 1])
+    return out
+
+
+def test_a_matched_line_across_a_dock_is_not_drawn_when_no_dry_way_fits(monkeypatch):
+    """A walk went round the head of a dock; the map has a floating pontoon across it as a footway, and the matched
+    line ran over it. With no dry way that fits the time,
+    the stretch over the water is left unconnected; the dry line either side stays."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch)
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: None)
+    coords = _wline([(0, 0), (20, 0), (40, 0), (70, 0), (100, 0), (120, 0), (140, 0)])
+    seg = {"mode": "walk", "pieces": [assemble._piece("matched", coords, 7)]}
+    assert dry.keep_off_water([seg], []) == 1
+    kinds = [(p["kind"], bool(p.get("unlinked"))) for p in seg["pieces"]]
+    assert kinds == [("matched", False), ("straight", True), ("matched", False)], kinds
+    hole = seg["pieces"][1]
+    assert hole["why"] == ["water"] and hole["gap"] == [int(hole["coords"][0][2]), int(hole["coords"][-1][2])]
+    for p in seg["pieces"]:
+        if not p.get("unlinked"):
+            assert dry.wet_m(p["coords"]) == 0.0
+    # the time and the ends are those of the original line
+    assert seg["pieces"][0]["coords"][0] == coords[0] and seg["pieces"][-1]["coords"][-1] == coords[-1]
+
+
+def test_a_line_across_a_dock_takes_the_dry_way_round_when_it_fits(monkeypatch):
+    """The same crossing with time to walk round the head of the dock (it ends 60 m north): the route that
+    goes round replaces the stretch over the water, and the ways under the old line are ruled out."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch, south_m=-60.0)
+    asked = []
+
+    def route(locs, profile="auto", timeout=60.0, radius=None, avoid=None):
+        asked.append(avoid)
+        a, b = locs[0], locs[-1]
+        if not avoid:                                    # the pontoon again
+            return {"shape": [(a["lat"], a["lon"]), (b["lat"], b["lon"])], "length_m": 0, "time_s": 0}
+        round_ = [offset(LAT0, LON0, 30, -1), offset(LAT0, LON0, 30, -70), offset(LAT0, LON0, 110, -70), offset(LAT0, LON0, 110, -1)]
+        return {"shape": [(a["lat"], a["lon"]), *round_, (b["lat"], b["lon"])], "length_m": 0, "time_s": 0}
+    monkeypatch.setattr(valhalla, "route", route)
+    coords = _wline([(0, 0), (20, 0), (40, 0), (70, 0), (100, 0), (120, 0), (140, 0)], dt=45)
+    seg = {"mode": "walk", "pieces": [assemble._piece("matched", coords, 7)]}
+    assert dry.keep_off_water([seg], []) == 1
+    assert [p["kind"] for p in seg["pieces"]] == ["matched", "filled", "matched"]
+    assert seg["pieces"][1]["water"] == "rerouted" and not any(p.get("unlinked") for p in seg["pieces"])
+    assert all(dry.wet_m(p["coords"]) == 0.0 for p in seg["pieces"])
+    assert asked[0] and all(len(ring) == 5 for ring in asked[0]), "the wet stretch is ruled out from the first try"
+    ts = [c[2] for p in seg["pieces"] for c in p["coords"]]
+    assert ts == sorted(ts) and ts[0] == coords[0][2] and ts[-1] == coords[-1][2]
+
+
+def test_a_bridge_a_bank_and_a_train_are_left_alone(monkeypatch):
+    """Over a bridge the water is not water; a path drawn a metre or two inside the bank is the bank; a train's
+    line follows the rails; GPS kept as recorded is not the engine's line; a gap the user keeps is his."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch, bridge_n=0.0)
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no route needed")))
+    over = assemble._piece("matched", _wline([(0, 0), (70, 0), (140, 0)]), 3)
+    bank = assemble._piece("filled", _wline([(30, 50), (41.5, 60), (41.5, 120), (30, 130)]), 2)
+    seg = {"mode": "cycle", "pieces": [over, bank]}
+    across = _wline([(0, 30), (140, 30)])
+    train = {"mode": "train", "pieces": [assemble._piece("matched", across, 2)]}
+    kept = {"mode": "walk", "pieces": [{**assemble._piece("straight", across, 0), "kept": True}]}
+    gps = {"mode": "walk", "pieces": [assemble._piece("recorded", across, 2)]}
+    before = [[dict(p) for p in s["pieces"]] for s in (seg, train, kept, gps)]
+    assert dry.keep_off_water([seg, train, kept, gps], []) == 0
+    assert [[dict(p) for p in s["pieces"]] for s in (seg, train, kept, gps)] == before
+
+
+def test_a_straight_join_over_water_is_never_drawn(monkeypatch):
+    """A plain line between two fixes across the water (a seam to a stop, a hole) is routed round or not drawn,
+    whatever the segment it sits in (a seam kept in a stop's segment carries its own mode)."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch)
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: None)
+    join = {**assemble._piece("join", _wline([(10, 0), (130, 0)], dt=60), 0), "mode": "walk"}
+    seg = {"mode": "stay", "pieces": [assemble._piece("stay", _wline([(10, 0)]), 5), join]}
+    assert dry.keep_off_water([seg], []) == 1
+    assert seg["pieces"][1]["unlinked"] and seg["pieces"][1]["mode"] == "walk"
+
+
+def test_only_the_stretch_over_water_goes(monkeypatch):
+    """A line over a pontoon that runs on into a dry plain line along the quay (open ground): the cut ends at that
+    line's start, so the dry join stays drawn. And a hop with dry ground straight across (a route that strayed onto a
+    landing stage and back) is drawn as the plain line, like any short hop over open ground."""
+    from mapmatch.engine import assemble, dry
+    _dock(monkeypatch, west_m=40.0, east_m=60.0)
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: None)
+    over = assemble._piece("matched", _wline([(0, 0), (20, 0), (50, 0), (68, 0)], dt=20), 4)
+    quay = assemble._piece("join", _wline([(68, 0), (150, 0)], t0=T0 + 60, dt=60), 0)
+    seg = {"mode": "walk", "pieces": [over, quay]}
+    assert dry.keep_off_water([seg], []) == 1
+    assert [(p["kind"], bool(p.get("unlinked"))) for p in seg["pieces"]] == [("matched", False), ("straight", True), ("join", False)]
+    assert seg["pieces"][2]["coords"] == quay["coords"]
+    # out to a landing stage and back, between two points on the bank
+    stray = assemble._piece("filled", _wline([(30, 10), (52, 10), (52, 40), (30, 40)], dt=5), 0)
+    seg = {"mode": "cycle", "pieces": [stray]}
+    monkeypatch.setattr(dry.ground, "blocked", lambda *a: "")
+    assert dry.keep_off_water([seg], []) == 1
+    assert [p["kind"] for p in seg["pieces"]] == ["join"] and seg["pieces"][0]["water"] == "joined"

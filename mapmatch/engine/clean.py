@@ -264,7 +264,6 @@ SIDE_EXTRA_M = 100.0       # out and back adds at least this much to the path
 SIDE_RATIO = 2.5           # and makes it this many times the direct step
 SIDE_KMH = 10.0            # both legs at least this fast
 SIDE_FASTER = 2.2          # and this many times the pace of the fixes around
-SIDE_MAX_EXTRA_M = 300.0   # a bigger excursion than this is a journey, not the receiver
 
 
 def _side_steps(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -281,14 +280,7 @@ def _side_steps(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[d
         if d1 < SIDE_LEG_M or d2 < SIDE_LEG_M:
             continue
         d3 = haversine(a["lat"], a["lon"], c["lat"], c["lon"])
-        extra = d1 + d2 - d3
-        if extra < SIDE_EXTRA_M or d1 + d2 < SIDE_RATIO * d3:
-            continue
-        if extra > SIDE_MAX_EXTRA_M:
-            # A receiver's excursion is bounded: tens of metres, a couple of
-            # hundred at most, and it comes back to where it was. Half a
-            # kilometre up the road and back in a minute is a vehicle going
-            # somewhere, however slow the track around it was creeping.
+        if d1 + d2 - d3 < SIDE_EXTRA_M or d1 + d2 < SIDE_RATIO * d3:
             continue
         v1, v2 = _kmh(a, b), _kmh(b, c)
         if min(v1, v2) < SIDE_KMH:

@@ -20,6 +20,15 @@ mapmatch, coloured by mode (blue driving, green cycling).*
 > you're sure you're happy with the results. See [Backing up](#backing-up) and
 > [Known issues](#known-issues).
 
+> **New: [Trace](trace/), the standalone version.** If you'd rather not run
+> Dawarich at all, `trace/` is a self-hosted location-history app built around
+> this engine: it stores your raw GPS itself (Overland, OwnTracks, Dawarich-style
+> uploads, GPX / GeoJSON / Google Takeout imports, or its own Android logger),
+> works out stays, trips and places, matches journeys with this engine when a
+> Valhalla is set up, and shows it all in a Dawarich-style web app. See
+> [trace/README.md](trace/README.md). The `trace/` folder is AGPL-3.0 (it
+> reuses Dawarich's map code).
+
 ## What it does
 
 mapmatch reads your raw points from Dawarich and cuts them into trips, ending a

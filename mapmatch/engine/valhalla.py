@@ -94,7 +94,15 @@ ATTRIBUTES = [
 
 
 class ValhallaError(RuntimeError):
-    pass
+    """Valhalla answered and could not do it (no road near, no route): a fact about the trace."""
+
+
+class ValhallaDown(RuntimeError):
+    """Valhalla did not answer (refused, reset, timed out: e.g. restarting after running out of memory).
+
+    Deliberately not a ValhallaError: every "no road fits, keep the GPS" fallback catches that one, and
+    an outage must not become a result (engine 2.12.8: Valhalla was killed mid re-match and the trips
+    matched meanwhile came back as raw GPS, some of them pushed). It fails the trip's match; its last result stays."""
 
 
 # The portal keeps the Valhalla address in its database (one server for every
@@ -157,7 +165,7 @@ def post(path: str, body: dict[str, Any], timeout: float = 120.0) -> dict[str, A
         else:
             raise ValhallaError(f"HTTP {exc.code}: {detail}") from exc
     except Exception as exc:  # noqa: BLE001 - network errors are not cached
-        raise ValhallaError(str(exc)) from exc
+        raise ValhallaDown(f"Valhalla did not answer: {exc}") from exc
     if cp is not None:
         cp.parent.mkdir(parents=True, exist_ok=True)
         tmp = cp.with_suffix(".tmp")
@@ -330,11 +338,13 @@ def match(points: list[dict[str, Any]], profile: str, timeout: float = 120.0,
 
 
 def route(locations: list[dict[str, Any]], profile: str = "auto",
-          timeout: float = 60.0, radius: float | None = None) -> dict[str, Any] | None:
+          timeout: float = 60.0, radius: float | None = None,
+          avoid: list[list[tuple[float, float]]] | None = None) -> dict[str, Any] | None:
     """Route through locations (first/last are break points, middle are `through`).
 
     radius: the two ends may start from any way within this many metres, not
-    only the nearest one (which can be a pontoon, or the far carriageway)."""
+    only the nearest one (which can be a pontoon, or the far carriageway).
+    avoid: areas ([(lat, lon), ...] rings) no way of the route may touch."""
     if len(locations) < 2:
         return None
     cfg = PROFILES.get(profile, PROFILES["auto"])
@@ -349,6 +359,8 @@ def route(locations: list[dict[str, Any]], profile: str = "auto",
     body = {"locations": locs, "costing": cfg["costing"],
             "costing_options": cfg["costing_options"],
             "directions_options": {"units": "kilometers", "directions_type": "none"}}
+    if avoid:
+        body["exclude_polygons"] = [[[round(lon, 6), round(lat, 6)] for lat, lon in ring] for ring in avoid]
     try:
         raw = post("/route", body, timeout)
     except ValhallaError:

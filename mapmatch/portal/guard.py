@@ -28,6 +28,7 @@ LINK_ROUTE_M = 2.5 * LINK_M + 300.0   # how far a link's road may wander from it
 LINE_M = 30.0            # a matched point is at most this far off the line the portal draws
 STOP_NEAR_M = 300.0      # a stop point is this close to a fix either side of it
 NEAR_S = 900             # matched points are compared with the line drawn this close in time
+EMPTY_S = 120            # every recorded fix in a pushed trip has a written point this close in time
 
 
 def _line_index(coords: list[list[float]]) -> tuple[list[float], list[int], list[list[float]]]:
@@ -115,4 +116,16 @@ def check(posts: list[dict[str, Any]], fixes: list[dict[str, Any]],
                 bad("a link that wanders far from where it starts")
         else:
             bad("a point of ours with no source")
+    # Nothing recorded inside a pushed trip may be left with nothing written near it in time.
+    written = sorted(int(p["timestamp"]) for p in posts)
+    empty = 0
+    for s, e, _ in idx.values():
+        for t in times[bisect_left(times, s):bisect_right(times, e)]:
+            if not a <= t <= b:
+                continue
+            k = bisect_left(written, t)
+            if not any(0 <= j < len(written) and abs(written[j] - t) <= EMPTY_S for j in (k - 1, k)):
+                empty += 1
+    if empty:
+        bad(f"{empty} recorded fixes with nothing written within {EMPTY_S // 60} min of them")
     return [f"{why} (x{n})" if n > 1 else why for why, n in problems.items()]

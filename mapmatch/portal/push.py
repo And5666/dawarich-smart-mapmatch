@@ -18,10 +18,22 @@ Safety rules:
   included) is archived; if any original cannot be confirmed in the archive
   the span is left untouched.
 - The archive is never modified beyond adding points.
+- A trip kept as recorded is never pushed (nothing in it changed; rewriting it would swap Dawarich's own
+  points for copies). A trip whose line implies a speed nobody could travel is not pushed either.
+- Every point the portal writes carries the Wi-Fi name (ssid) "mapmatch". That is the contract other tools
+  rely on to tell the portal's points from recorded ones (e.g. a job that removes phone points inside a
+  watch ride must not touch them, and one that looks for the portal's points finds them by it). Do not change it.
+  Points also carry altitude, speed and battery: from the recorded fix for a kept point, interpolated or
+  derived for a matched one.
 - PUSH_DRY_RUN computes and records the plan without changing Dawarich.
 - PUSH_TRIPS_ONLY rewrites the pushed trips and nothing else: stops are not
   tidied, no links are drawn, and every point outside a trip being pushed or
   undone is left as it is.
+- A recorded fix is replaced only where the matched line says where you were at
+  that moment (`uncovered`): inside a pushed trip, the fixes of a stop (one dot
+  in the line), of a hole left unconnected and after the line ends are written
+  back as recorded. The guard refuses a span that would leave recorded time
+  with nothing written near it.
 """
 from __future__ import annotations
 
@@ -85,6 +97,76 @@ def _tracker(fixes: list[dict[str, Any]]) -> str:
     c = Counter(str(p.get("tracker_id") or "") for p in fixes)
     return c.most_common(1)[0][0] if c else ""
 
+
+DEVICE_BLOCK_FIXES = 3      # a device needs this many fixes of its own under a stretch to have its own line there
+
+
+def own_device(pts: list[dict[str, Any]], fixes: list[dict[str, Any]], stay: Any = ()) -> None:
+    """Each written point takes the device of the recorded fixes it stands for.
+
+    Dawarich draws one line per device. A trip can hold fixes from several (every imported GPX file is
+    its own), and the kept fixes stay on theirs: matched points all put on the trip's commonest device
+    made a second line of their own, joining the few matched points of the other stretches straight
+    across the trip (engine 2.12.5: most pushed trips; the "random lines" on the map).
+
+    Point by point (the fix nearest in time) was not enough (2.12.9): a fix with no device fell back to
+    the commonest device, so a phone walk between two bike-computer rides went on the GPX line and was
+    drawn straight across beside the phone's own; and where two loggers wrote a fix a
+    minute side by side, the points alternated between them and each line jumped 1-3 km.
+    So each stretch of written points between two fixes that stay as recorded (`stay`: their times) is
+    one line: it is split only where another device has DEVICE_BLOCK_FIXES or more fixes of its own,
+    and every thinner block goes with its neighbour. No device is a device like any other."""
+    from bisect import bisect_left, bisect_right
+    own = sorted((int(f["timestamp"]), str(f.get("tracker_id") or "")) for f in fixes)
+    if not own or not pts:
+        return
+    ts = [t for t, _ in own]
+
+    def nearest(t: int) -> str:
+        k = bisect_left(ts, t)
+        j = min((x for x in (k - 1, k) if 0 <= x < len(own)), key=lambda x: abs(ts[x] - t))
+        return own[j][1]
+
+    def backed(dev: str, t0: int, t1: int) -> int:
+        return sum(1 for t, d in own[bisect_left(ts, t0):bisect_right(ts, t1)] if d == dev)
+
+    brk = sorted(int(t) for t in stay)
+    order = sorted(pts, key=lambda p: int(p["timestamp"]))
+    runs: list[list[dict[str, Any]]] = []
+    for p in order:
+        t = int(p["timestamp"])
+        if runs and bisect_left(brk, t) == bisect_right(brk, int(runs[-1][-1]["timestamp"])):
+            runs[-1].append(p)
+        else:
+            runs.append([p])
+    for run in runs:
+        blocks: list[list[Any]] = []          # [device, points]
+        for p in run:
+            d = nearest(int(p["timestamp"]))
+            if blocks and blocks[-1][0] == d:
+                blocks[-1][1].append(p)
+            else:
+                blocks.append([d, [p]])
+        while len(blocks) > 1:
+            weak = [k for k, (d, b) in enumerate(blocks)
+                    if backed(d, int(b[0]["timestamp"]), int(b[-1]["timestamp"])) < DEVICE_BLOCK_FIXES]
+            if not weak:
+                break
+            k = min(weak, key=lambda k: len(blocks[k][1]))
+            n = [x for x in (k - 1, k + 1) if 0 <= x < len(blocks)]
+            m = max(n, key=lambda x: len(blocks[x][1]))
+            lo, hi = sorted((k, m))
+            blocks[lo:hi + 1] = [[blocks[m][0], blocks[lo][1] + blocks[hi][1]]]
+            # neighbours of one device join up
+            q = 0
+            while q + 1 < len(blocks):
+                if blocks[q][0] == blocks[q + 1][0]:
+                    blocks[q:q + 2] = [[blocks[q][0], blocks[q][1] + blocks[q + 1][1]]]
+                else:
+                    q += 1
+        for d, b in blocks:
+            for p in b:
+                p["tracker"] = d
 
 STOP_REACH_S = 6 * 3600     # how far a stop at either end of the history reaches
 STOP_JOIN_M = 150.0         # fixes this close to a stop's centre belong to it
@@ -247,6 +329,254 @@ def _bridge_stops(pts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+# The speed a pushed line may imply between two consecutive points, by the mode of the part (km/h). Above this
+# the line is impossible for how it was travelled: the trip is not pushed, it is flagged (sweep rule `fast`).
+IMPOSSIBLE_KMH = {"walk": 25.0, "cycle": 80.0, "drive": 250.0, "train": 312.0}
+IMPOSSIBLE_MIN_M = 50.0     # shorter stretches are not judged
+IMPOSSIBLE_WINDOW_S = 10
+CARRY_S = 5                 # a kept point takes altitude, speed and battery from a recorded fix this close in time
+ALT_SPAN_S = 1800           # altitude is interpolated between recorded fixes at most this far apart
+BATTERY_S = 600
+
+
+def speed_problems(pts: list[dict[str, Any]]) -> list[str]:
+    """Stretches of a point stream that no one could have travelled in their mode.
+
+    Speed is measured over at least IMPOSSIBLE_WINDOW_S (whole-second stamps on points a second apart
+    say 300 km/h for a car at 100), and over a step of any length when the points are further apart in time."""
+    from ..engine.geo import haversine
+    out = []
+    i = 0
+    while i < len(pts) - 1:
+        j = i + 1
+        while j < len(pts) - 1 and int(pts[j]["timestamp"]) - int(pts[i]["timestamp"]) < IMPOSSIBLE_WINDOW_S:
+            j += 1
+        a, b = pts[i], pts[j]
+        mid = pts[i + 1:j + 1]
+        if any(p.get("mode") == "stay" for p in (a, *mid)):
+            i = j
+            continue
+        m = b.get("mode") or a.get("mode")
+        lim = IMPOSSIBLE_KMH.get(m or "")
+        d = haversine(a["lat"], a["lon"], b["lat"], b["lon"])
+        # Recorded GPS is what the clock really said (a walk-labelled stretch at 38 km/h is a wrong mode, a sweep
+        # finding): only what the matcher made up (routes, fills, joins) is judged here. A straight piece is two
+        # of the recorded fixes left unjoined (a GPS jump, a hole): its ends are recorded, already in Dawarich as they
+        # are, and the push adds nothing between them (engine 2.12.4: trips refused over such jumps).
+        if all(p.get("kind") in ("recorded", "raw") or (p.get("kind") == "straight" and not p.get("inserted"))
+               for p in (a, *mid)):
+            i = j
+            continue
+        if lim and d >= IMPOSSIBLE_MIN_M:
+            v = d / max(1, int(b["timestamp"]) - int(a["timestamp"])) * 3.6
+            if v > lim:
+                out.append(f"{v:.0f} km/h as {m} at {a['lat']:.4f},{a['lon']:.4f}")
+        i = j
+    return out
+
+
+def carry(pts: list[dict[str, Any]], fixes: list[dict[str, Any]]) -> None:
+    """Give the matched points what a recorded fix would have had: altitude, speed (m/s), battery.
+
+    A point that is a kept fix takes them from the recorded fix of that moment. Any other point gets
+    altitude interpolated in time between the recorded fixes either side (a route has no height of its
+    own), the speed of the step that reaches it, and the battery of the nearest fix. Nothing is invented
+    where nothing was recorded within reach."""
+    from bisect import bisect_left
+    from ..engine.geo import haversine
+    if not pts:
+        return
+    ts = [int(f["timestamp"]) for f in fixes]
+    alt = [(t, f["altitude"]) for t, f in zip(ts, fixes) if f.get("altitude") is not None]
+    alt_t = [t for t, _ in alt]
+    bat = [(t, f["battery"]) for t, f in zip(ts, fixes) if f.get("battery") is not None]
+    bat_t = [t for t, _ in bat]
+    prev = None
+    for p in pts:
+        t = int(p["timestamp"])
+        k = bisect_left(ts, t)
+        near = [fixes[j] for j in (k - 1, k) if 0 <= j < len(fixes) and abs(ts[j] - t) <= CARRY_S]
+        near.sort(key=lambda f: abs(int(f["timestamp"]) - t))
+        kept = p.get("kind") in ("recorded", "raw") and not p.get("inserted")
+        src = near[0] if kept and near else None
+        if p.get("altitude") is None:
+            if src is not None and src.get("altitude") is not None:
+                p["altitude"] = src["altitude"]
+            elif alt:
+                j = bisect_left(alt_t, t)
+                lo, hi = alt[j - 1] if j > 0 else None, alt[j] if j < len(alt) else None
+                if lo and hi and hi[0] - lo[0] <= ALT_SPAN_S:
+                    f = 0.0 if hi[0] == lo[0] else (t - lo[0]) / (hi[0] - lo[0])
+                    p["altitude"] = round(lo[1] + (hi[1] - lo[1]) * f, 1)
+                else:
+                    c = min((x for x in (lo, hi) if x), key=lambda x: abs(x[0] - t), default=None)
+                    if c and abs(c[0] - t) <= 120:
+                        p["altitude"] = c[1]
+        if p.get("velocity") is None:
+            if src is not None and src.get("velocity") is not None:
+                p["velocity"] = src["velocity"]
+            elif prev is not None and t > int(prev["timestamp"]):
+                p["velocity"] = round(haversine(prev["lat"], prev["lon"], p["lat"], p["lon"]) / (t - int(prev["timestamp"])), 2)
+        if p.get("battery") is None and bat:
+            j = bisect_left(bat_t, t)
+            c = min((bat[x] for x in (j - 1, j) if 0 <= x < len(bat)), key=lambda x: abs(x[0] - t), default=None)
+            if c and abs(c[0] - t) <= BATTERY_S:
+                p["battery"] = c[1]
+        prev = p
+    if len(pts) > 1 and pts[0].get("velocity") is None and pts[1].get("velocity") is not None:
+        pts[0]["velocity"] = pts[1]["velocity"]
+
+
+def _moving_runs(pts: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The stream without its stops, cut where each stop was."""
+    out: list[list[dict[str, Any]]] = [[]]
+    for p in pts:
+        if p.get("mode") == "stay":
+            if out[-1]:
+                out.append([])
+            continue
+        out[-1].append(p)
+    return [r for r in out if r]
+
+
+# A recorded fix is replaced only where the matched line says where you were at that moment.
+COVER_NEAR_S = 30           # a fix this close in time to a moving point of the line may be replaced by it
+COVER_STEP_S = 120          # a step of the line covers the time between its ends if it is this short,
+COVER_MOVING_MS = 0.5       # or moving at least this fast (m/s): a stop between them is not covered
+COVER_STEP_M = 300.0        # and no longer than this unless its ends are this close in time:
+COVER_LONG_S = 180          # a longer jump is a hole the line does not cross
+COVER_OFF_M = 60.0          # and only if the line passes this close to it (plus its accuracy)
+COARSE_FIXES = 3            # a step of the line with this many recorded fixes inside it
+COARSE_S = 20               # over this long is coarser than the recording: those fixes stay
+COARSE_EDGE_S = 5           # (a fix this close in time to the step's ends is at its end)
+
+
+def uncovered(stream: list[dict[str, Any]], fixes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The recorded fixes the matched stream does not stand in for.
+
+    A fix is covered when the line says where you were at that moment and passes near it: a moving point
+    of the line within COVER_NEAR_S, or a step between two moving points that spans it and is a journey
+    (short in time, or moving, and not a long jump), within COVER_OFF_M of it. A stop (one dot in the
+    stream), a hole the matcher left unconnected and the fixes after the line ends are not covered:
+    deleting those fixes would leave Dawarich with nothing, or a straight line, where you were. Fixes the
+    line passes far from at their moment are covered (2.12.5): the portal draws the line there."""
+    from bisect import bisect_left, bisect_right
+    from ..engine.geo import dist_point_segment, haversine
+    moving = sorted((p for p in stream if p.get("mode") != "stay"), key=lambda p: int(p["timestamp"]))
+    ts = [int(p["timestamp"]) for p in moving]
+    steps: list[tuple[int, int, int]] = []          # (t0, t1, index of the step's first point)
+    for i, (a, b) in enumerate(zip(moving, moving[1:])):
+        dt = int(b["timestamp"]) - int(a["timestamp"])
+        if dt <= 0:
+            continue
+        d = haversine(a["lat"], a["lon"], b["lat"], b["lon"])
+        if (dt <= COVER_STEP_S or d / dt >= COVER_MOVING_MS) and (d <= COVER_STEP_M or dt <= COVER_LONG_S):
+            steps.append((int(a["timestamp"]), int(b["timestamp"]), i))
+    starts = [s for s, _, _ in steps]
+
+    def near_line(f: dict[str, Any], t: int) -> bool | None:
+        """True/False: covered in time, and whether the line passes near; None: not covered in time."""
+        lim = COVER_OFF_M + float(f.get("accuracy") or 0.0)
+        best, timed = float("inf"), False
+        k = bisect_left(ts, t)
+        for j in (k - 1, k):
+            if 0 <= j < len(ts) and abs(ts[j] - t) <= COVER_NEAR_S:
+                timed = True
+                best = min(best, haversine(f["lat"], f["lon"], moving[j]["lat"], moving[j]["lon"]))
+        j = bisect_right(starts, t) - 1
+        for jj in (j - 1, j, j + 1):
+            if 0 <= jj < len(steps) and steps[jj][0] - COVER_NEAR_S <= t <= steps[jj][1] + COVER_NEAR_S:
+                if steps[jj][0] <= t <= steps[jj][1]:
+                    timed = True
+                a, b = moving[steps[jj][2]], moving[steps[jj][2] + 1]
+                best = min(best, dist_point_segment(f["lat"], f["lon"], a["lat"], a["lon"], b["lat"], b["lon"]))
+        if not timed:
+            return None
+        return best <= lim
+
+    fixes = sorted(fixes, key=lambda f: int(f["timestamp"]))
+    state = [near_line(f, int(f["timestamp"])) for f in fixes]
+    # The line replaces fixes only at its own resolution: a step of it that would swallow a run of
+    # recorded fixes (a detailed recording joined by one straight step) leaves them as recorded.
+    fts = [int(f["timestamp"]) for f in fixes]
+    coarse: set[int] = set()
+    for a, b in zip(moving, moving[1:]):
+        t0, t1 = int(a["timestamp"]), int(b["timestamp"])
+        lo, hi = bisect_right(fts, t0 + COARSE_EDGE_S), bisect_left(fts, t1 - COARSE_EDGE_S)
+        if hi - lo >= COARSE_FIXES and t1 - t0 >= COARSE_S:
+            for k in range(lo, hi):
+                coarse.add(k)
+    # Where the line says where you were, it stands in for the fixes of that moment even when it runs far from
+    # them: kept beside it, Dawarich zigzags between the two (engine 2.12.5). The portal shows the line.
+    out = [f for k, (f, s) in enumerate(zip(fixes, state)) if s is None or k in coarse]
+    return sorted(out, key=lambda f: int(f["timestamp"]))
+
+
+STOP_HOP_M = 150.0          # a recorded fix this far from its stop's centre (plus its accuracy) is a jump
+
+
+def stop_jumps(kept: list[dict[str, Any]], segments: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(fixes that stay as recorded, points written in place of the rest) for the fixes of a trip's stops.
+
+    A phone left still can report positions hundreds of metres out and back every few seconds. The portal
+    shows the stop as one dot; kept as recorded, Dawarich drew every hop (a fan of straight lines from one
+    flat: engine 2.12.5). A fix of a stop further than STOP_HOP_M from its centre is written at the centre
+    at the same second instead, so no moment is left empty."""
+    from ..engine.geo import haversine
+    # (From the segments: the point stream drops a stop's dot where the steps into it already end there.)
+    stays = [(int(c[0][2]), int(c[-1][2]), c[0][0], c[0][1]) for sg in segments if sg.get("mode") == "stay"
+             for pc in sg["pieces"] if pc.get("kind") == "stay" and (c := pc["coords"])]
+    def slack(*fs: dict[str, Any]) -> float:
+        return STOP_HOP_M + min(max(float(f.get("accuracy") or 0.0) for f in fs), 100.0)
+
+    moved: set[int] = set()
+    at: dict[int, Any] = {}
+    for i, f in enumerate(kept):
+        t = int(f["timestamp"])
+        st = next((x for x in stays if x[0] <= t <= x[1]), None)
+        if st:
+            at[i] = st
+            if haversine(f["lat"], f["lon"], st[2], st[3]) > slack(f):
+                moved.add(i)
+    # Each fix can be near the centre and still hop: 76 m out one way, 119 m the other is a 192 m line
+    # (engine 2.12.10). No step between two drawn fixes of one stop is longer than a jump:
+    # of the two, the one further from the centre is written at the centre too.
+    # (Each stop's fixes in time order; a fix moved to the centre is drawn there.)
+    by_stop: dict[Any, list[int]] = {}
+    for i in sorted(at, key=lambda i: int(kept[i]["timestamp"])):
+        by_stop.setdefault(at[i], []).append(i)
+    for st, idx in by_stop.items():
+        changed = True
+        while changed:
+            changed = False
+            pos = {i: (st[2], st[3]) if i in moved else (kept[i]["lat"], kept[i]["lon"]) for i in idx}
+            for i, j in zip(idx, idx[1:]):
+                if i in moved and j in moved:
+                    continue
+                if haversine(*pos[i], *pos[j]) > slack(kept[i], kept[j]):
+                    far = max((k for k in (i, j) if k not in moved),
+                              key=lambda k: haversine(kept[k]["lat"], kept[k]["lon"], st[2], st[3]))
+                    moved.add(far)
+                    changed = True
+                    break
+    keep, put = [], []
+    for i, f in enumerate(kept):
+        if i in moved:
+            st = at[i]
+            put.append({"lat": st[2], "lon": st[3], "timestamp": int(f["timestamp"]), "accuracy": 10.0, "mode": "stay",
+                        "kind": "stay", "inserted": True, "tracker": f.get("tracker_id"), "ours": True, "src": "match"})
+        else:
+            keep.append(f)
+    return keep, put
+
+
+def same_as_recorded(stream: list[dict[str, Any]], fixes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The points of the stream that are a recorded fix kept as it is (same second and place)."""
+    have = {(int(f["timestamp"]), *archive.key(f["lat"], f["lon"])) for f in fixes}
+    return [p for p in stream if p.get("kind") in ("recorded", "raw")
+            and (int(p["timestamp"]), *archive.key(p["lat"], p["lon"])) in have]
+
+
 def _first_mode(res: dict[str, Any], last: bool = False) -> str:
     segs = [sg["mode"] for sg in res.get("segments", []) if sg["mode"] not in ("stay", "raw")]
     if not segs:
@@ -265,6 +595,10 @@ def apply(db: Database, cfg: Any, uid: int, changes: dict[int, bool], transport:
     keep_going: a span that fails is noted on its trips and the rest go on."""
     rows = [dict(r) for r in db.all("SELECT * FROM trips WHERE user_id=? ORDER BY start_ts", (uid,))]
     byid = {r["id"]: r for r in rows}
+    # A trip kept as recorded is never pushed: nothing in it changed, and rewriting it would replace Dawarich's
+    # own points (with their import, raw data and battery) by copies. Only undoing an earlier push is allowed.
+    changes = {tid: on for tid, on in changes.items()
+               if not (on and tid in byid and byid[tid]["pushed_version"] is None and trips.as_recorded(byid[tid]))}
     for tid, on in changes.items():
         t = byid.get(tid)
         if not t:
@@ -358,10 +692,36 @@ def apply(db: Database, cfg: Any, uid: int, changes: dict[int, bool], transport:
                 except (KeyError, TypeError, ValueError):
                     pts = res["stream"]
                 pts = [{**p, "tracker": dev, "ours": True, "src": "match"} for p in pts if t["start_ts"] <= p["timestamp"] <= t["end_ts"]]
-                stream = densify(_bridge_stops(pts))
+                # A stop keeps its recorded fixes (see `uncovered`), so its one dot and the routes into and
+                # out of it are not written: between the real fixes they would draw a spike. Nothing is filled
+                # in across a stop either.
+                stream = []
+                for run in _moving_runs(pts):
+                    stream += densify(run)
                 if len(stream) < 2:
                     raise ValueError(f"the match of trip {t['id']} is empty")
+                if t["id"] in changes:
+                    fast = speed_problems(stream)
+                    if fast:
+                        raise RuntimeError(f"trip {t['id']} not pushed: its line implies speeds nobody could travel ({len(fast)} steps, "
+                                           f"worst {max(fast, key=lambda s: float(s.split()[0]))}); look at it first")
+                carry(stream, own)
+                # Where the line says nothing about where you were (a stop drawn as one dot, a hole left
+                # unconnected, the end of a trip set aside), the recorded fixes stay exactly as they are.
+                kept, jumps = stop_jumps(uncovered(stream, own), res["segments"])
+                # Where the line is the recorded GPS kept as it is, the recorded row itself stays: no copy.
+                same_pts = same_as_recorded(stream, own)
+                same = {id(p) for p in same_pts}
+                own_device(stream, own, [p["timestamp"] for p in kept + jumps + same_pts])
                 posts += stream
+                posts += [{**p, "tracker": p["tracker_id"], "ours": False, "stay_put": True} for p in kept]
+                posts += jumps
+                if same:
+                    byk = {(int(f["timestamp"]), *archive.key(f["lat"], f["lon"])): f for f in own}
+                    posts = [p if id(p) not in same else
+                             {**byk[(int(p["timestamp"]), *archive.key(p["lat"], p["lon"]))], "ours": False, "stay_put": True,
+                              "tracker": byk[(int(p["timestamp"]), *archive.key(p["lat"], p["lon"]))]["tracker_id"]}
+                             for p in posts]
                 streams[t["id"]] = (stream, res)
                 lines[t["id"]] = (t["start_ts"], t["end_ts"],
                                   [c for sg in res["segments"] for pc in sg["pieces"] for c in pc["coords"]])
@@ -407,9 +767,38 @@ def apply(db: Database, cfg: Any, uid: int, changes: dict[int, bool], transport:
             problems = guard.check(posts, fixes, lines, (a, b))
             if problems:
                 raise RuntimeError("refused to write to Dawarich, nothing changed: " + "; ".join(problems[:3]))
+            # A recorded fix the line does not stand in for is left where it is when Dawarich still holds
+            # it as recorded (same row, nothing lost); only one that is missing or held as ours is written.
+            seen_stay: set[tuple[int, int, int]] = set()
+            deduped = []
+            for p in posts:
+                if p.get("stay_put"):
+                    k = (int(p["timestamp"]), *archive.key(p["lat"], p["lon"]))
+                    if k in seen_stay:
+                        continue
+                    seen_stay.add(k)
+                deduped.append(p)
+            posts = deduped
+            stay = {(int(p["timestamp"]), *archive.key(p["lat"], p["lon"])) for p in posts if p.get("stay_put")}
+            if stay:
+                orig_ids = {id(p) for p in originals}
+                held = set()
+                left = []
+                for p in remote:
+                    k = (int(p["timestamp"]), *archive.key(p.get("latitude", p.get("lat")), p.get("longitude", p.get("lon")))) \
+                        if p.get("timestamp") is not None else None
+                    if k in stay and id(p) in orig_ids and k not in held:
+                        held.add(k)
+                        continue
+                    left.append(p)
+                remote = left
+                posts = [p for p in posts if not (p.get("stay_put")
+                                                  and (int(p["timestamp"]), *archive.key(p["lat"], p["lon"])) in held)]
             ids = [int(p["id"]) for p in remote if p.get("id") is not None]
             summary["deleted"] += len(ids)
             summary["posted"] += len(posts)
+            n_alt = sum(1 for p in posts if p.get("ours") and p.get("altitude") is not None)
+            n_ours = sum(1 for p in posts if p.get("ours"))
             summary["matched_points"] += n_matched
             summary["original_points"] += len(posts) - n_matched
             if not dry:
@@ -441,7 +830,8 @@ def apply(db: Database, cfg: Any, uid: int, changes: dict[int, bool], transport:
                     continue
                 on = shown[t["id"]] is not None
                 _record(db, uid, t["id"], "push" if on else "revert", shown[t["id"]], len(ids), len(posts), dry,
-                        {"span": [a, b], "matched_points": n_matched, "original_points": len(posts) - n_matched})
+                        {"span": [a, b], "matched_points": n_matched, "original_points": len(posts) - n_matched,
+                         "ours": n_ours, "ours_with_altitude": n_alt, "contract": "ssid=mapmatch"})
                 if not dry:
                     with db.tx() as c:
                         if on:
@@ -515,5 +905,6 @@ def pending_push(db: Database, uid: int) -> list[int]:
     rows = db.all("SELECT id, quality, pushed_version FROM trips WHERE user_id=? AND closed=1 AND locked=0 AND status='matched'"
                   " AND result_version > 0 AND (pushed_version IS NULL OR pushed_version != result_version)"
                   " ORDER BY start_ts", (uid,))
-    # A trip kept as recorded only needs pushing to take an older match back out.
-    return [r["id"] for r in rows if not (trips.as_recorded(r) and r["pushed_version"] is None)]
+    # A trip kept as recorded only needs pushing to take an older match back out. One that is 95%+ its own
+    # recorded GPS is not pushed on its own either (auto push, Push all): only a Push pressed on that trip.
+    return [r["id"] for r in rows if not ((trips.as_recorded(r) or trips.mostly_recorded(r)) and r["pushed_version"] is None)]

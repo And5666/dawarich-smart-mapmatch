@@ -1,0 +1,85 @@
+/* Trace Settings page. Follows Dawarich's settings layout (app/views/settings/general: page header text-3xl font-medium,
+   "tabs tabs-boxed tab-lg" row that is a select below md, lg:grid-cols-2 of card bg-base-200 with h2 text-lg sections
+   and bg-base-100 p-5 rounded-lg boxes), in the Trace theme tokens. Own CSS. */
+body{background:var(--bg)}
+.tset{min-height:100vh;min-height:100dvh;color:var(--text);font-family:var(--font-ui)}
+.tset__wrap{max-width:1180px;margin:0 auto;padding:24px 24px 64px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.tset__head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
+.tset__head h1{margin:0;font-size:1.875rem;line-height:1.2;font-weight:500;letter-spacing:-.02em}
+.tset__src{margin:0;padding:4px 10px;border-radius:999px;background:var(--accent-wash);color:var(--accent);font-size:.75rem;font-weight:600;white-space:nowrap}
+.tset__src.is-local{background:var(--surface-2);color:var(--text-2)}
+.tset__src:empty{display:none}
+/* tabs tabs-boxed */
+.tset__tabs{margin-bottom:24px}
+.tset__select-wrap{display:none}
+.tset__tablist{display:inline-flex;gap:4px;padding:4px;border-radius:12px;background:var(--surface-2);max-width:100%;overflow-x:auto;scrollbar-width:none}
+.tset__tab{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 16px;border:0;border-radius:9px;background:none;color:var(--text-2);font:500 .9375rem/1 var(--font-ui);cursor:pointer;white-space:nowrap}
+.tset__tab:hover{color:var(--text);background:color-mix(in srgb,var(--text) 5%,transparent)}
+.tset__tab.is-active{background:var(--surface-1);color:var(--text);box-shadow:var(--shadow-1);font-weight:600}
+.tset__tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.tset__tab .tset__icon{width:16px;height:16px}
+.tset__panel[hidden]{display:none}
+.tset__grid{display:grid;grid-template-columns:1fr;gap:24px;align-items:start}
+@media (min-width:1024px){.tset__grid{grid-template-columns:1fr 1fr}}
+/* card bg-base-200 */
+.tset__card{padding:24px;border-radius:16px;background:var(--surface-2);min-width:0}
+.tset__card + .tset__card{margin-top:0}
+.tset__col{display:flex;flex-direction:column;gap:24px;min-width:0}
+.tset__panel > .tset__card + .tset__card{margin-top:24px}
+.tset__card-title{display:flex;align-items:center;gap:10px;margin:0 0 16px;font-size:1.125rem;font-weight:500}
+.tset__icon{width:20px;height:20px;flex:none;color:var(--text-2)}
+.tset .set-section + .set-section{border-top:0;padding-top:0;margin-top:20px}
+.tset .set-section__title{margin:0 0 10px;font-size:.9375rem;font-weight:600;letter-spacing:0;text-transform:none;color:var(--text)}
+.tset .set-box{box-shadow:var(--shadow-1)}
+.tset__actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
+.tset__actions .set-reset{margin-top:0}
+.tl-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;border:1px solid transparent;background:transparent;color:var(--text);border-radius:8px;cursor:pointer;font-weight:600;white-space:nowrap;font-family:var(--font-ui);text-decoration:none}
+.tl-btn--sm{height:34px;padding:0 14px;font-size:.8125rem}
+.tl-btn--ghost:hover{background:color-mix(in srgb,var(--text) 7%,transparent)}
+.tset__btn{border-color:var(--line-strong);background:var(--surface-1)}
+.tset__btn:hover{background:var(--surface-2)}
+.tl-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* key / value rows */
+.tset__kv{margin:0;display:flex;flex-direction:column}
+.tset__kv > div{display:grid;grid-template-columns:minmax(120px,38%) 1fr;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.tset__kv > div:first-child{border-top:0;padding-top:0}
+.tset__kv dt{font-size:.875rem;color:var(--text-2)}
+.tset__kv dd{margin:0;font-size:.875rem;font-weight:500;font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}
+.tset__sub{display:block;margin-top:2px;font-size:.75rem;font-weight:400;color:var(--text-3)}
+.tset__loading{margin:0;color:var(--text-3);font-size:.875rem}
+.tset__warn{color:var(--text-2)}
+.set-box > .set-help{margin-top:12px}
+.set-box > .text-sm:not(.set-help){margin:0 0 4px;font-size:.875rem;line-height:1.5}
+/* table (daisyUI table table-zebra-ish) */
+.tset__tablewrap{overflow-x:auto;margin:-4px -4px 0}
+.tset__table{width:100%;border-collapse:collapse;font-size:.875rem}
+.tset__table th{padding:8px 10px;text-align:left;font-size:.75rem;font-weight:600;color:var(--text-3);border-bottom:1px solid var(--line);white-space:nowrap}
+.tset__table td{padding:10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top;font-variant-numeric:tabular-nums}
+.tset__table tr:last-child td{border-bottom:0}
+.tset__table .num{text-align:right}
+.tset__dev{font-weight:600}
+.tset__pill{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-size:.75rem;font-weight:600}
+.tset__pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.tset__pill--ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.tset__pill--warn{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+.tset__pill--bad{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad)}
+/* phones: Dawarich swaps the tab row for a select below md */
+@media (max-width:767px){
+  .tset__wrap{padding:16px 16px 48px}
+  .tset__head h1{font-size:1.5rem}
+  .tset__tablist{display:none}
+  .tset__select-wrap{display:block}
+  .tset__tabs{margin-bottom:16px}
+  .tset__card{padding:16px;border-radius:14px}
+  .set-box{padding:14px 16px}
+  .tset__kv > div{grid-template-columns:1fr;gap:2px}
+  .tset__table th:nth-child(4),.tset__table td:nth-child(4){display:none}
+}
+/* Phone app tab: pair requests, paired phones, upload keys (one row each) */
+.tset__pair{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;padding:10px 0;border-top:1px solid var(--line)}
+.tset__pair > div{flex:1 1 200px;min-width:0}
+.tset__name{width:min(180px,100%);height:34px;padding:0 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--surface-1);color:var(--text);font:inherit}
+.tset__btn--primary{border-color:transparent;background:var(--accent);color:var(--on-accent)}
+.tset__key{margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--accent-wash);word-break:break-all}
+.tset__key code{font-family:var(--font-mono)}

@@ -340,6 +340,49 @@ def indoors(lat: float, lon: float) -> bool:
     return bool(at) and at[0]._inside(at[0].roofs, at[1], at[2])
 
 
+WET_STEP_M = 2.0           # a line is sampled this often when its water is measured
+WET_GAP_M = 6.0            # dry stretches shorter than this inside a crossing are part of it (a moored boat, a pontoon edge)
+EDGE_M = 3.0               # this close to dry ground is the water's edge: a path along a bank, drawn a metre or two out
+
+
+def afloat(lat: float, lon: float, edge: float = EDGE_M) -> bool:
+    """On water and more than `edge` metres from dry ground (tested in eight directions)."""
+    if not wet(lat, lon):
+        return False
+    if edge <= 0:
+        return True
+    dlat = edge / 110540.0
+    dlon = edge / (111320.0 * math.cos(math.radians(lat)))
+    for k in range(8):
+        a = math.pi * k / 4
+        if not wet(lat + dlat * math.sin(a), lon + dlon * math.cos(a)):
+            return False
+    return True
+
+
+def wet_runs(coords: list[Any], step: float = WET_STEP_M, edge: float = EDGE_M) -> list[tuple[float, float]]:
+    """Where a line runs over water: [(arc_from, arc_to)] in metres along it, each one stretch
+    of water (not counting a bridge or a tunnel, nor the edge: see EDGE_M). Empty without a basemap."""
+    if not available() or len(coords) < 2:
+        return []
+    runs: list[list[float]] = []
+    arc = 0.0
+    for a, b in zip(coords, coords[1:]):
+        d = math.hypot((b[0] - a[0]) * 110540.0, (b[1] - a[1]) * 111320.0 * math.cos(math.radians(a[0])))
+        k = max(1, int(math.ceil(d / step)))
+        for i in range(k + 1 if b is coords[-1] else k):
+            f = i / k
+            if afloat(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, edge):
+                s = arc + d * f
+                if runs and s - runs[-1][1] <= WET_GAP_M:
+                    runs[-1][1] = s
+                else:
+                    runs.append([s, s])
+        arc += d
+    # A sample stands for the step around it.
+    return [(max(0.0, r0 - step / 2), min(arc, r1 + step / 2)) for r0, r1 in runs]
+
+
 def blocked(lat0: float, lon0: float, lat1: float, lon1: float) -> str:
     """Why nobody went straight from one point to the other: "water" when the
     line crosses water, "buildings" when INSIDE_M of it or more is under roofs

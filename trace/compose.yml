@@ -1,0 +1,58 @@
+# Trace: your own location history. Start with:  cp env.example .env  (edit it)  then  docker compose up -d
+# Then open http://localhost:8095 and sign in with TRACE_PASSWORD.
+services:
+  db:
+    image: docker.io/postgis/postgis:17-3.5-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: trace
+      POSTGRES_DB: trace
+      POSTGRES_PASSWORD: ${TRACE_DB_PASSWORD:?set TRACE_DB_PASSWORD in .env}
+    volumes:
+      - ./db:/var/lib/postgresql/data
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "trace"]
+      interval: 10s
+      retries: 10
+
+  trace:
+    build:
+      context: ..
+      dockerfile: trace/Dockerfile
+    image: trace:local
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+    env_file: .env
+    environment:
+      TRACE_DSN: postgresql://trace@db/trace
+      PGPASSWORD: ${TRACE_DB_PASSWORD}       # libpq reads the database password from here
+    volumes:
+      - ./data:/data                       # uploaded files (kept) and, if you like, your basemap .pmtiles
+    ports:
+      - "127.0.0.1:8095:8095"              # put a reverse proxy with TLS in front to reach it from your phone
+    mem_limit: 1g
+
+  # Optional: map matching (snaps journeys to roads, paths and rails). Needs a Valhalla routing graph for your
+  # region (see README, "Matching"). Then set TRACE_VALHALLA_URL=http://valhalla:8002 in .env.
+  # valhalla:
+  #   image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+  #   restart: unless-stopped
+  #   environment:
+  #     tile_urls: https://download.geofabrik.de/europe/netherlands-latest.osm.pbf
+  #     server_threads: 2
+  #   volumes:
+  #     - ./valhalla:/custom_files
+  #   mem_limit: 4g
+
+  # Optional: street names for your stays (reverse geocoding). Needs a Photon index for your region (see README,
+  # "Place names"). Then set TRACE_PHOTON_URL=http://photon:2322 in .env.
+  # photon:
+  #   image: ghcr.io/rtuszik/photon-docker:latest
+  #   restart: unless-stopped
+  #   environment:
+  #     COUNTRY_CODE: nl
+  #   volumes:
+  #     - ./photon:/photon/data
+  #   mem_limit: 2g

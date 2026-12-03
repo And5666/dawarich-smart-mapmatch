@@ -3,6 +3,12 @@
 Trips are the movement between long stays and long gaps. Short stops (a shop,
 a red light, a platform) stay inside the trip. Clusters of jitter at home are
 not trips.
+
+A trip runs from the stay it leaves to the stay it reaches: it takes the last
+fix of the stay before it and the first fix of the stay after it, so the step
+from the door to the road is matched like the rest. Left out, that step was in
+no trip and Dawarich drew it as a straight line (engine 2.12.7: pushed trips
+of a logger that wrote a fix a minute, 170 to 640 m each).
 """
 from __future__ import annotations
 
@@ -17,95 +23,79 @@ TRIP_STAY_S = 1800        # a stay at least this long ends a trip
 MIN_TRIP_EXTENT_M = 250.0  # trips that never leave this radius are jitter
 MIN_TRIP_FIXES = 3
 
-# A stop just after a trip ended is where that trip arrived, and the next trip
-# leaves from it. Taken only when close in place and time, so a stop the other
-# side of a gap or an hour later does not move a trip's ends.
-EDGE_M = 500.0     # metres from the trip's last fix
-EDGE_S = 300       # ...and seconds after it
-
 
 def _extent(fixes: list[dict[str, Any]]) -> float:
     a = fixes[0]
     return max(haversine(a["lat"], a["lon"], p["lat"], p["lon"]) for p in fixes)
 
 
-def _edge_ok(prev: dict[str, Any], nxt: dict[str, Any], gap_s: int) -> bool:
-    dt = nxt["timestamp"] - prev["timestamp"]
-    if dt <= 0 or dt > min(EDGE_S, gap_s):
-        return False
-    return haversine(prev["lat"], prev["lon"], nxt["lat"], nxt["lon"]) <= EDGE_M
+def joins(q: dict[str, Any], p: dict[str, Any], gap_s: int) -> bool:
+    """p can follow q in one trip: no long gap and no jump nobody could travel."""
+    dt = p["timestamp"] - q["timestamp"]
+    d = haversine(q["lat"], q["lon"], p["lat"], p["lon"])
+    return dt <= gap_s and not (dt > 0 and d / dt * 3.6 > TELEPORT_KMH and d > 1000)
 
 
 def split_trips(points: list[dict[str, Any]], gap_s: int = TRIP_GAP_S,
-                stay_s: int = TRIP_STAY_S) -> list[list[dict[str, Any]]]:
+                stay_s: int = TRIP_STAY_S, only_from: int | None = None,
+                only_to: int | None = None) -> list[list[dict[str, Any]]]:
     """Return trips as lists of the original (cleaned) fixes, in time order.
 
-    A trip ends where the person stopped. The first fix of the stop that closes
-    a trip is kept as its last position, and the next trip leaves from the last
-    fix of that same stop, so both lines reach the place the fixes were recorded
-    at instead of stopping short of it and leaving them looking unmatched.
-
-    That boundary fix is only taken when the stop began within EDGE_S seconds
-    and EDGE_M metres of the trip's end: a stop an hour later or the far side of
-    a gap does not drag a trip's end across the map. A trip still has to qualify
-    on its moving fixes (MIN_TRIP_FIXES, MIN_TRIP_EXTENT_M), so a boundary fix
-    can never turn jitter into a trip.
-    """
+    Fixes before only_from or after only_to are context: they show where a stay
+    begins or ends, but are never part of a trip (they belong to trips that are
+    already settled)."""
     fixes, _dropped = clean(points)
     if not fixes:
         return []
     in_stay = [False] * len(fixes)
+    arrival: set[int] = set()
+    departure: set[int] = set()
     for a, b in find_stays(fixes):
         if fixes[b - 1]["timestamp"] - fixes[a]["timestamp"] >= stay_s:
             for k in range(a, b):
                 in_stay[k] = True
+            arrival.add(a)
+            departure.add(b - 1)
+
+    def usable(p: dict[str, Any]) -> bool:
+        return (only_from is None or p["timestamp"] >= only_from) and \
+            (only_to is None or p["timestamp"] <= only_to)
 
     trips: list[list[dict[str, Any]]] = []
     cur: list[dict[str, Any]] = []
-    pending: dict[str, Any] | None = None   # the stop the next trip would leave from
+    lead: list[dict[str, Any]] = []     # the departure fix of the stay before cur, if it joins
 
-    def moving(x: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [p for p in x if not p.get("_edge")]
+    def moving_trip() -> bool:
+        return len(cur) >= MIN_TRIP_FIXES and _extent(cur) >= MIN_TRIP_EXTENT_M
 
-    def close() -> None:
-        mv = moving(cur)
-        if len(mv) >= MIN_TRIP_FIXES and _extent(mv) >= MIN_TRIP_EXTENT_M:
-            trips.append([{k: v for k, v in p.items() if k != "_edge"} for p in cur])
+    def close(tail: dict[str, Any] | None = None) -> None:
+        # Only a trip that is one by its own moving fixes gets the stays' edge fixes.
+        if moving_trip():
+            trips.append(lead + list(cur) + ([tail] if tail is not None else []))
         cur.clear()
+        lead.clear()
 
-    n = len(fixes)
-    k = 0
-    while k < n:
-        if in_stay[k]:
-            end = k
-            while end + 1 < n and in_stay[end + 1]:
-                end += 1
+    pending: dict[str, Any] | None = None     # last fix of the stay just left
+    for k, p in enumerate(fixes):
+        if not usable(p):
             if cur:
-                last = cur[-1]
-                if not last.get("_edge") and _edge_ok(last, fixes[k], gap_s):
-                    cur.append({**fixes[k], "_edge": 1})    # the trip ends where you stopped
                 close()
-            pending = fixes[end] if end > k else None
-            k = end + 1
-            continue
-        p = fixes[k]
-        if cur:
-            q = cur[-1]
-            dt = p["timestamp"] - q["timestamp"]
-            d = haversine(q["lat"], q["lon"], p["lat"], p["lon"])
-            if dt > gap_s or (dt > 0 and d / dt * 3.6 > TELEPORT_KMH and d > 1000):
-                close()
-                pending = None
-        if not cur and pending is not None:
-            if _edge_ok(pending, p, gap_s):
-                cur.append({**pending, "_edge": 1})          # ...and the next one leaves from it
             pending = None
+            continue
+        if in_stay[k]:
+            tail = p if k in arrival and cur and joins(cur[-1], p, gap_s) else None
+            close(tail)
+            pending = p if k in departure else None
+            continue
+        if cur:
+            if not joins(cur[-1], p, gap_s):
+                close()
+        elif pending is not None and joins(pending, p, gap_s):
+            lead.append(pending)
+        pending = None
         cur.append(p)
-        k += 1
     close()
     for t in trips:
         for p in t:
             p.pop("_i", None)
     return trips
-
-

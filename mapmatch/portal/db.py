@@ -194,6 +194,10 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE trips ADD COLUMN checked_version INTEGER NOT NULL DEFAULT 0;
     """,
+    # The battery level (percent) Dawarich holds for a recorded fix, so a push can give it back.
+    """
+    ALTER TABLE points ADD COLUMN battery REAL;
+    """,
 ]
 
 
