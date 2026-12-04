@@ -200,6 +200,12 @@ def keep_off_water(segments: list[dict[str, Any]], fixes: list[dict[str, Any]]) 
                 if shape:
                     pc = _piece("filled", timed(shape, a["timestamp"], b["timestamp"], mids, VMAX_KMH.get(mode)), len(mids))
                     pc["water"] = "rerouted"
+                elif mode in TRAIL_MODES and mids and _walkable(a, mids, b):
+                    # No mapped way fits, but the recorded fixes go round the water on dry open ground (a plaza with a
+                    # fountain pool at the head of a harbour): the line is what was recorded.
+                    pc = _piece("recorded", [[f["lat"], f["lon"], f["timestamp"], 1] for f in (a, *mids, b)], len(mids))
+                    pc["water"] = "recorded"
+                    pc["why"] = ["water"]
                 elif mode in TRAIL_MODES and chord <= OPEN_M and not ground.blocked(a["lat"], a["lon"], b["lat"], b["lon"]):
                     # A short hop with dry ground straight across (a route that strayed onto a landing
                     # stage and back): on foot or a bike that is the way, as on any open ground.
@@ -222,6 +228,14 @@ def keep_off_water(segments: list[dict[str, Any]], fixes: list[dict[str, Any]]) 
             out += new_line_parts
         s["pieces"] = out
     return done
+
+
+def _walkable(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any]) -> bool:
+    """The recorded path a -> mids -> b is dry and goes through no building, step by step."""
+    path = [a, *mids, b]
+    if crossings([(p["lat"], p["lon"]) for p in path]):
+        return False
+    return all(not ground.blocked(p["lat"], p["lon"], q["lat"], q["lon"]) for p, q in zip(path, path[1:]))
 
 
 def _vertex_at(line: list[Any], spans: list[list[int]], kinds: list[str], arc: float, outward: int,

@@ -11,6 +11,11 @@ Copied byte-for-byte (maps_maplibre/ unless noted)
   managers/replay_manager.js, managers/replay_manager/day_navigation.js, managers/replay_panel.js,
   managers/replay_panel/{displays,playback,range}.js
 
+  (the map's extra layers, copied byte-for-byte)
+  layers/fog_layer.js, layers/fog_hexagon_source.js, layers/notes_layer.js, utils/h3_resolution.js
+  vendor/h3-js.js: h3-js 4.4.0 (Uber, Apache-2.0; licence header kept in the file), Dawarich's vendor/javascript copy;
+                   only the sourceMappingURL line removed. Wired by adapter/more_layers.js (Trace's code).
+
   (also copied byte-for-byte)
   layers/heatmap_layer.js, layers/places_layer.js, layers/recent_point_layer.js, utils/month_grid.js, components/range_statistics.js
 

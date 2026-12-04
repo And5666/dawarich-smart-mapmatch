@@ -19,6 +19,7 @@ DEFAULTS = {"map_style": "auto", "globe_projection": False, "start_view": "last_
             "route_opacity": 1, "mark_guessed_routes": False, "speed_color_scale": "0:#00ff00|15:#00ffff|30:#ff00ff|50:#ffff00|100:#ff3300",
             "point_size": "medium", "layer_routes": True, "layer_points": False, "layer_flights": True,
             "layer_visits": True, "layer_places": False, "layer_heatmap": False, "heatmap_scope": "all",
+            "layer_notes": False, "layer_hexagons": False, "layer_fog": False, "layer_scratch": False,
             "base_road_labels": True, "base_buildings": True, "base_address_labels": True, "base_pois": True,
             "base_place_labels": True, "base_water_labels": True, "timezone": TZ_NAME}
 _KEY = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
@@ -40,13 +41,6 @@ def set_settings(conn, b: dict) -> dict:
             raise Bad("bad setting key")
         if len(json.dumps(v)) > 10000:
             raise Bad("setting value too large")
-        # the Match page's three choices are read by the matcher, so they are checked here too
-        if k == "match_modes" and (not isinstance(v, list) or set(map(str, v)) - {"walk", "cycle", "drive", "train"}):
-            raise Bad("match_modes must be a list of walk, cycle, drive or train")
-        if k == "match_detailed" and v not in ("keep", "snap"):
-            raise Bad("match_detailed must be keep or snap")
-        if k == "match_strength" and v not in ("fill", "strict"):
-            raise Bad("match_strength must be fill or strict")
     stored = {k: v for k, v in conn.execute("SELECT DISTINCT ON (k) k, v FROM setting ORDER BY k, id DESC")}
     n = 0
     for k, v in b.items():
@@ -159,9 +153,10 @@ def points(conn, t0, t1, device, source, limit, offset, order="desc") -> dict:
 
 
 def devices(conn) -> list[dict]:
-    cur = conn.execute("SELECT d.slug, d.kind, min(f.ts), max(f.ts), count(f.id), d.token_hash IS NOT NULL FROM device d "
-                       "LEFT JOIN fix f ON f.device_id = d.id "
-                       "GROUP BY d.slug, d.kind, d.token_hash ORDER BY max(f.ts) DESC NULLS LAST")
+    # per device from the (device_id, ts) index alone (joining every fix row to its device read the whole table)
+    cur = conn.execute("SELECT d.slug, d.kind, f.first, f.last, coalesce(f.n, 0), d.token_hash IS NOT NULL FROM device d LEFT JOIN "
+                       "(SELECT device_id, min(ts) AS first, max(ts) AS last, count(*) AS n FROM fix GROUP BY device_id) f ON f.device_id = d.id "
+                       "ORDER BY f.last DESC NULLS LAST")
     return [dict(zip(("slug", "kind", "first", "last", "fixes", "paired"), r)) for r in cur.fetchall()]
 
 

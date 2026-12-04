@@ -320,3 +320,16 @@ svg.w-3,svg.w-4{flex:none}
 .alltime-month--empty{opacity:.55;cursor:default}
 .alltime-month--empty:hover{background:none}
 .alltime-month--empty .alltime-month__km{font-weight:400}   /* the presets row has Today */
+
+/* Notes / Hexagons / Fog / Scratch layers (dw/adapter/more_layers.js) */
+.ml-pop{font-size:.8125rem;line-height:1.45;min-width:120px}
+.ml-pop__when{color:var(--text-2);font-size:.75rem}
+.ml-pop__body{margin:.35rem 0 0;white-space:pre-wrap;max-height:10rem;overflow:auto}
+.ml-pop__link{display:inline-block;margin-top:.4rem;color:var(--accent)}
+.ml-pop__hint{margin-top:.25rem;font-size:.6875rem;opacity:.7}
+/* Dawarich's fog status line uses Tailwind classes this page doesn't ship */
+#map > div[role="status"]{position:absolute;left:16px;right:16px;bottom:80px;z-index:20;padding:10px 12px;border-radius:8px;background:var(--b1);color:var(--text);box-shadow:var(--shadow-1);pointer-events:none;font-size:.8125rem}
+/* the fog canvas (Dawarich sets z-index 10 inline) stays under the map controls and inside the map's own stacking
+   context, so the button cluster, period bar and legend are never dimmed */
+#map{isolation:isolate}
+#map .fog-canvas{z-index:1 !important}

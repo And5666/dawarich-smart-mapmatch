@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import functools
 import json
 import math
 import os
@@ -66,6 +67,13 @@ def _km(a_lat: float, a_lon: float, b_lat: float, b_lon: float) -> float:
 
 
 def city(lat: float, lon: float) -> dict | None:
+    """Memoised per ~10 m (Insights asks for the same stay centres thousands of times). Returns a copy."""
+    r = _city(round(lat, 4), round(lon, 4))
+    return dict(r) if r else None
+
+
+@functools.lru_cache(maxsize=100000)
+def _city(lat: float, lon: float) -> dict | None:
     """The city (population >= 15000) for a point, within 25 km: {name, country, km, population} or None.
     Nearest wins, except that a bigger city within 8 km beats a district-sized one (a city district -> the city)."""
     _load()
@@ -134,3 +142,13 @@ def country(lat: float, lon: float) -> tuple[str, str] | None:
 def country_name(code: str) -> str:
     _load()
     return next((c["name"] for c in _countries if c["code"] == code), code)
+
+
+def shapes(codes) -> dict:
+    """GeoJSON FeatureCollection of the given countries' outlines (Natural Earth, as used for country())."""
+    _load()
+    want = set(codes)
+    feats = [{"type": "Feature", "id": i, "properties": {"code": c["code"], "name": c["name"]},
+              "geometry": {"type": "MultiPolygon", "coordinates": [b[4] for b in c["boxes"]]}}
+             for i, c in enumerate(_countries) if c["code"] in want]
+    return {"type": "FeatureCollection", "features": feats}

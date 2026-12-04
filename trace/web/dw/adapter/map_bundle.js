@@ -3,6 +3,7 @@
 export { default as maplibregl } from './maplibre-gl.js';
 export { DayLayers } from './layers.js';
 export { ExtraLayers, withAlpha } from './extra_layers.js';
+export { MoreLayers } from './more_layers.js';
 export { DayReplay } from './replay.js';
 export { autoDeclutter, byStay } from './declutter.js';
 export { VisitPopup } from './visit_popup.js';

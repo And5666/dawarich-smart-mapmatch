@@ -181,11 +181,24 @@ CREATE TABLE IF NOT EXISTS match_edit(
   id         bigserial PRIMARY KEY,
   t0         timestamptz NOT NULL,
   t1         timestamptz NOT NULL,
-  kind       text NOT NULL CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength','snap','recorded','revoke')),
+  kind       text NOT NULL CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength','snap','revoke',
+                                           'split','fix_flag','checked','lock','recalc','revert_gps','drawn')),
   value      jsonb,
   source     text NOT NULL,                 -- 'portal:<trip id>' | 'ui' | ...
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Map matcher: more edit kinds. A CHECK can't be extended in place, so swap it once (only when 'drawn' is missing:
+-- migrate() runs on every start and must not take the lock otherwise).
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'match_edit'::regclass AND contype = 'c'
+                 AND pg_get_constraintdef(oid) LIKE '%drawn%') THEN
+    ALTER TABLE match_edit DROP CONSTRAINT IF EXISTS match_edit_kind_check;
+    ALTER TABLE match_edit ADD CONSTRAINT match_edit_kind_check CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength',
+      'snap','revoke','split','fix_flag','checked','lock','recalc','revert_gps','drawn'));
+  END IF;
+END $$;
 
 -- Edits made in the web app. Every edit is a new row, the latest row wins, nothing is updated or deleted.
 CREATE SEQUENCE IF NOT EXISTS place_seq;
@@ -243,12 +256,6 @@ CREATE TABLE IF NOT EXISTS note_rev(
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS note_rev_nid ON note_rev(note_id, id);
-
--- The editor's "leave this journey as recorded" edit was added later: an existing table still carries the
--- original CHECK, so drop and re-add it (idempotent; this file only runs when its hash changes).
-ALTER TABLE match_edit DROP CONSTRAINT IF EXISTS match_edit_kind_check;
-ALTER TABLE match_edit ADD CONSTRAINT match_edit_kind_check
-  CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength','snap','recorded','revoke'));
 
 -- "Exclude this point": L1 (layers.load) leaves a fix out when its latest flag says excluded. The fix stays in raw.
 CREATE TABLE IF NOT EXISTS point_flag(
@@ -335,3 +342,8 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+-- Speed: fix rows are wide (the extra jsonb), so the time-range scans of Insights and the heat map read the whole
+-- heap; this index answers them alone.
+CREATE INDEX IF NOT EXISTS fix_ts_cov ON fix(ts) INCLUDE (lat, lon, acc, id);
+CREATE INDEX IF NOT EXISTS layer_seg_live_t1 ON layer_seg(t1) WHERE superseded_at IS NULL;

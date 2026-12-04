@@ -36,6 +36,10 @@ export const SECTIONS = {
     { key: 'layer_routes', type: 'toggle', label: 'Routes' }, { key: 'layer_flights', type: 'toggle', label: 'Flights', help: 'Flights as great-circle arcs.' },
     { key: 'layer_visits', type: 'toggle', label: 'Visits' }, { key: 'layer_places', type: 'toggle', label: 'Places' },
     { key: 'layer_heatmap', type: 'toggle', label: 'Heatmap' },
+    { key: 'layer_notes', type: 'toggle', label: 'Notes' },
+    { key: 'layer_hexagons', type: 'toggle', label: 'Hexagons', help: 'Time recorded per hexagon; hexagons shrink as you zoom in.' },
+    { key: 'layer_fog', type: 'toggle', label: 'Fog of war', help: 'Darkens everywhere you have never been (all time).' },
+    { key: 'layer_scratch', type: 'toggle', label: 'Scratch map', help: 'Countries you have been to (all time).' },
     { key: 'heatmap_scope', type: 'segmented', label: 'Heatmap covers', options: [['all', 'All time'], ['view', 'The period shown']] },
   ] },
   basemap: { title: 'Base map layers', note: 'Changes apply immediately.', fields: [

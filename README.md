@@ -32,11 +32,11 @@ matching, coloured by mode (blue driving, green cycling).*
   computer recording every second or two is kept exactly as recorded unless you
   ask for it to be snapped, and a gap in the signal is routed only when the time
   it took makes the route plausible.
-- **Fixes the guesses.** The **Match** page sets what gets snapped at all, and
-  any journey can be corrected: drag across its timeline and say what a stretch
-  was, keep, route or force each hole in the GPS, override the gap and
-  detailed-GPS rules for that journey, or leave it exactly as recorded. Every
-  change is a new row, so undo and earlier versions are always there.
+- **Fixes the guesses.** The **Map matcher** shows every journey on one map,
+  lists the ones that need a look first, and lets you correct any of them: say
+  what a stretch was, split a journey, keep, route or force each hole in the GPS,
+  leave out bad fixes, draw a stretch by hand, or lock a journey as it is. Every
+  change is a new row, so undo is always there.
 - **Names places without a geocoder.** Home is worked out from where you spend
   most nights, your own places by radius, the street from your Photon if you run
   one, otherwise the nearest town from the bundled GeoNames list.
@@ -156,34 +156,33 @@ in `trace/compose.yml` builds one from a Geofabrik extract, or point
 Britain; elsewhere trains are recognised by speed, and
 `mapmatch/tools/railways.py` builds rail data for other regions.
 
-## Changing how a journey was matched
+## Correcting how a journey was matched
 
-The top of the **Match** page is the same choice the matcher uses everywhere:
-which modes are snapped to the map (a mode left off keeps its GPS point for
-point), whether a detailed watch or bike-computer recording is snapped or kept,
-and whether gaps are routed when the clock fits. Save those as your settings,
-then **Match every journey again** to apply them to the history; **Match new
-journeys** only does the ones that need it.
+**Map matcher** (the tab right of *My data*) is a full-screen map of every
+journey in a period, each line drawn exactly as the engine returned it: matched
+solid, routed guesses across a hole dashed, straight stretches dotted, GPS kept as
+recorded thin, and the stretches the engine could not connect in red. The list
+beside it can show only the journeys that need a look (guessing, far fixes,
+loops, nothing to match on), sorted worst first; `j` and `k` step through them.
 
-The list below is every journey Trace knows about, with its state. Opening one
-gives the map with the matched line solid and the recorded fixes dashed, and:
+Opening a journey shows its fixes too (kept, left out with the reason, excluded by
+hand) and lets you:
 
-- a timeline you drag across to pick any stretch, then **Walk**, **Cycle**,
-  **Drive**, **Train**, **Stopped** or **Keep GPS** for it (or **Auto** to hand
-  that stretch back to the matcher);
-- each hole in the GPS with three choices: **Keep** it as recorded, **Route** it
-  with the usual time and distance checks, or **Route anyway** past those checks;
-- per-journey overrides for gaps and detailed GPS, a switch to leave the whole
-  journey exactly as recorded, **Undo last edit**, **Reset this journey** and a
-  list of the earlier versions of the result.
+- set the mode of a stretch (walk, cycle, drive, train or plain GPS), or split the
+  journey in two at a moment;
+- choose for each hole in the GPS: keep it, route it with the usual time and
+  distance checks, or route it anyway;
+- match a journey more strictly or more loosely, snap or keep a detailed
+  recording, or switch the snapping off and keep the plain GPS;
+- leave out fixes, or bring them back;
+- **Draw this stretch**: click the way you actually went where the map has no
+  path; it is kept as clicked and still counts as the mode around it;
+- mark a journey checked, lock it so it is never matched again, export it as GPX
+  or GeoJSON, **Undo** the last edit or recalculate now.
 
-Every edit is an append-only row, and the background job re-matches only the
-journeys a change touches (usually within a second or two), so the original GPS
-is never lost and the map, totals and tiles follow the match.
-
-![The Match page: what gets snapped to the map, then every journey with its state](docs/img/match.png)
-
-![One journey being corrected: drag on the timeline to pick a stretch, then say what it was; each gap has Keep, Route and Route anyway](docs/img/match-editor.png)
+Every edit is an append-only row and nothing is ever deleted; the next background
+pass matches only the journeys an edit touches, so the original GPS is always
+there and the map, totals and tiles follow the result.
 
 ## Basemap and place names
 

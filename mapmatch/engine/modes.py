@@ -486,6 +486,28 @@ def label(fixes: list[dict[str, Any]], overrides: list[dict[str, Any]] | None = 
 
 
 WALK_PAUSE_S = 1500
+TURN_BACK_DEG = 120.0      # out one way, back the other: a pause where the walk turns round
+TURN_BACK_M = 30.0         # judged from fixes at least this far from the pause
+TURN_BACK_S = 300          # and within this long of it
+
+
+def _turns_back(fixes: list[dict[str, Any]], i: int, j: int) -> bool:
+    """The walk leaves the pause [i, j) back the way it came. Kept as a stop, the way out
+    and the way back are matched on their own; folded into the walk, the map has no U-turn
+    in the middle of a street and the line goes round the block (seen on a city walk:
+    7 min in a shop doorway, 115 m round a garden nobody walked round)."""
+    from .geo import bearing
+    from .stays import centroid
+    c = centroid(fixes[i:j])
+    t0, t1 = fixes[i]["timestamp"], fixes[j - 1]["timestamp"]
+    a = next((p for p in reversed(fixes[:i]) if t0 - p["timestamp"] <= TURN_BACK_S
+              and haversine(p["lat"], p["lon"], c[0], c[1]) >= TURN_BACK_M), None)
+    b = next((p for p in fixes[j:] if p["timestamp"] - t1 <= TURN_BACK_S
+              and haversine(p["lat"], p["lon"], c[0], c[1]) >= TURN_BACK_M), None)
+    if a is None or b is None:
+        return False
+    d = abs(bearing(a["lat"], a["lon"], c[0], c[1]) - bearing(c[0], c[1], b["lat"], b["lon"])) % 360.0
+    return min(d, 360.0 - d) >= TURN_BACK_DEG
 
 
 def _walk_through_pauses(fixes: list[dict[str, Any]], labels: list[str], forced: list[bool],
@@ -508,7 +530,8 @@ def _walk_through_pauses(fixes: list[dict[str, Any]], labels: list[str], forced:
         before = labels[i - 1] if i > 0 else ""
         after = labels[j] if j < n else ""
         if before == "walk" and after == "walk" and \
-                fixes[j - 1]["timestamp"] - fixes[i]["timestamp"] < WALK_PAUSE_S:
+                fixes[j - 1]["timestamp"] - fixes[i]["timestamp"] < WALK_PAUSE_S and \
+                not _turns_back(fixes, i, j):
             for k in range(i, j):
                 labels[k] = "walk"
                 stay_id[k] = -1

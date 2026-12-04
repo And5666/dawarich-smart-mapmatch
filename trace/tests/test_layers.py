@@ -225,3 +225,229 @@ def test_indoor_jump_between_two_stays_is_one_visit():
     home_stays = [s for s in segs if s["kind"] == "stay" and L.dist((s["lat"], s["lon"]), HOME) < 200]
     assert len(home_stays) == 1 and home_stays[0]["t1"] - home_stays[0]["t0"] >= 110 * 60
     assert [s["kind"] for s in segs].count("trip") == 2
+
+
+# ---- GPS-restart junk on walks (L1 v3/v4) ----
+
+def _walk_with_junk(junk_acc=25.0, junk_off=0.00025, every=5):
+    """A 15-min walk at 5 km/h where every 4th fix is a restart artefact: speed 0, worse accuracy, ~25 m to one side."""
+    mid = (52.3800, 4.9100)
+    w = ride(1800, HOME, mid, 5, every=every)
+    for k, x in enumerate(w):
+        x["speed"] = 1.4
+        if k % 4 == 2:
+            x["speed"], x["acc"] = 0.0, junk_acc
+            x["lat"] += junk_off if (k // 4) % 2 else -junk_off
+    end = w[-1]["t"] - T0
+    return still(0, 1790, HOME) + w + still(end + 10, end + 2400, mid)
+
+
+def test_restart_junk_between_moving_fixes_is_left_out_and_the_walk_stays_a_walk():
+    pts = _walk_with_junk()
+    kept, out = L.l1(pts)
+    assert out["still"] > 30
+    trips = [s for s in L.segments(kept) if s["kind"] == "trip"]
+    assert [t["mode"] for t in trips] == ["walk"]
+
+
+def test_a_real_stop_at_lights_is_kept():
+    mid = (52.3800, 4.9100)
+    w = ride(1800, HOME, mid, 5, every=5)
+    for x in w:
+        x["speed"] = 1.4
+    stop = [f(w[-1]["t"] - T0 + k * 5, mid[0], mid[1], acc=8.0) for k in range(1, 13)]   # 1 min stood still, same accuracy
+    for x in stop:
+        x["speed"] = 0.0
+    kept, out = L.l1(still(0, 1790, HOME) + w + stop)
+    assert out.get("still", 0) == 0
+    assert {x["id"] for x in stop} <= {x["id"] for x in kept}
+
+
+def test_band_speed_ignores_zigzag_of_bad_fixes():
+    # junk the 'still' rule can't catch (moving speed claimed): wide fixes zig-zag 30 m; the walk must not read as a ride
+    pts = _walk_with_junk(junk_acc=30.0, junk_off=0.0003)
+    for x in pts:
+        if x["acc"] == 30.0:
+            x["speed"] = 1.2
+    kept, out = L.l1(pts)
+    trips = [s for s in L.segments(kept) if s["kind"] == "trip"]
+    assert [t["mode"] for t in trips] == ["walk"], [(t["mode"], t["kmh"]) for t in trips]
+
+
+def test_app_flagged_dubious_fixes_never_reach_the_track():
+    pts = day(kmh=18)
+    pts[100]["provider"] = "gps-dubious"
+    kept, out = L.l1(pts)
+    assert out["dubious"] == 1 and pts[100]["id"] not in {x["id"] for x in kept}
+
+
+def test_top_speed_is_held_over_ten_seconds_not_one_noisy_hop():
+    # a 5 km/h walk with fixes every 2 s and one 40 m hop of a 30 m-accuracy fix: no 'max 56 km/h'
+    mid = (52.3800, 4.9100)
+
+    def trip(hop):
+        w = ride(1800, HOME, mid, 5, every=2)
+        if hop:
+            w[200]["lat"] += 0.00036
+            w[200]["acc"] = 30.0
+        kept, _ = L.l1(still(0, 1790, HOME) + w + still(w[-1]["t"] - T0 + 10, w[-1]["t"] - T0 + 2400, mid))
+        return [s for s in L.segments(kept) if s["kind"] == "trip"][0]
+    clean, t = trip(False), trip(True)
+    assert t["mode"] == "walk" and t["max_kmh"] < 8, t["max_kmh"]
+    assert abs(t["km"] - clean["km"]) < 0.02                 # the 40 m hop out and back adds nothing
+
+
+def test_top_speed_of_a_real_ride_is_kept():
+    mid = (52.3800, 4.9100)
+    r = ride(1800, HOME, mid, 25, every=1)
+    assert 23 <= L._top_kmh(r) <= 27
+    assert L._top_kmh(r[:5]) is None                        # under 10 s: no top speed
+
+
+def test_clean_keeps_a_leg_of_uniformly_poor_fixes():
+    pts = [f(k * 5, 52.38 + k * 0.0001, 4.89, acc=25.0) for k in range(20)]
+    assert len(L._clean(pts)) == 20                          # all equally poor: nothing to compare against, keep
+
+
+def test_restart_junk_on_a_slow_walk_is_left_out_but_a_stop_indoors_is_not():
+    # walking at 0.6 m/s; 33-48 m speed-0 fixes between 6-9 m ones (the v3 rule wanted 0.8 m/s neighbours)
+    mid = (52.3800, 4.9100)
+    w = ride(1800, HOME, mid, 2.2, every=4)
+    for k, x in enumerate(w):
+        x["speed"], x["acc"] = 0.6, 7.0
+        if k % 5 == 2:
+            x["speed"], x["acc"] = 0.0, 40.0
+    kept, out = L.l1(still(0, 1790, HOME) + w)
+    assert out["still"] >= len(w) // 5 - 2
+    # indoors: every fix ~15-20 m wide, speeds noisy; a speed-0 one at 20 m is no outlier
+    room = [f(5000 + k * 5, HOME[0], HOME[1], acc=15.0 + (k % 3) * 2) for k in range(60)]
+    for k, x in enumerate(room):
+        x["speed"] = 0.0 if k % 4 == 0 else 0.6
+    _, out2 = L.l1(room)
+    assert out2.get("still", 0) == 0
+
+
+def test_slow_going_inside_a_hike_is_not_a_stop(monkeypatch):
+    """A mountain scramble at ~100 m per 10 min stays within the stay radius long enough to be a "stop", and nine
+    of them cut the hike into pieces. Inside a hike activity a stop on the watch's dense track must be still (start
+    vs end of it under ACT_DRIFT_M); standing still, or the watch paused, is still a stop."""
+    kw = dict(dev="watch", kind="watch", stream="hike1", source="upload", acc=5.0)
+    a = HOME
+    b = (HOME[0], HOME[1] + 0.0060)                   # ~415 m east
+    c = (b[0], b[1] + 0.0022)                         # ~150 m further: 15 min of scrambling
+    d = (c[0], c[1] + 0.0060)
+    walk1 = ride(600, a, b, 5, every=4, **kw)
+    t = walk1[-1]["t"] - T0
+    crawl = ride(t + 4, b, c, 0.6, every=4, **kw)     # 0.6 km/h for 15 min
+    t2 = crawl[-1]["t"] - T0
+    walk2 = ride(t2 + 4, c, d, 5, every=4, **kw)
+    t3 = walk2[-1]["t"] - T0
+    pts = still(0, 590, a) + walk1 + crawl + walk2 + still(t3 + 10, t3 + 1800, d)
+    hike = [(T0 + 600, T0 + t3, "hiking", 1)]
+    mid = [s for s in L.segments(pts, acts=hike) if s["kind"] == "stay" and T0 + 700 < s["t0"] < T0 + t3 - 100]
+    assert mid == [], "the crawl is part of the hike"
+    with monkeypatch.context() as m:           # (on the way it is a pause anyway (L2 v12); the activity rule alone)
+        m.setattr(L, "NEW_SPOT_MIN_S", 0)
+        assert any(s["kind"] == "stay" and T0 + 700 < s["t0"] < T0 + t3 - 100 for s in L.segments(pts)), \
+            "without the hike it would be a stop (what made the pieces)"
+    # standing still for 15 min in the hike: a stop
+    stand = [f(t - T0, b[0] + 0.00003 * math.sin(k), b[1], **kw) for k, t in
+             enumerate(range(int(walk1[-1]["t"]) + 4, int(walk1[-1]["t"]) + 904, 4))]
+    pts2 = still(0, 590, a) + walk1 + stand
+    t4 = pts2[-1]["t"] - T0
+    rest = ride(t4 + 4, b, d, 5, every=4, **kw)
+    t5 = rest[-1]["t"] - T0
+    pts2 += rest + still(t5 + 10, t5 + 1800, d)
+    hike2 = [(T0 + 600, T0 + t5, "hiking", 1)]
+    with monkeypatch.context() as m:           # the activity rule leaves a still stop alone...
+        m.setattr(L, "NEW_SPOT_MIN_S", 0)
+        assert any(s["kind"] == "stay" and T0 + 700 < s["t0"] < T0 + t5 - 100 for s in L.segments(pts2, acts=hike2))
+    # ...and since L2 v12 (standing still on the way is not a visit) 15 min on the way is part of the hike
+    assert not any(s["kind"] == "stay" and T0 + 700 < s["t0"] < T0 + t5 - 100 for s in L.segments(pts2, acts=hike2))
+
+
+# ---- stops on the way (L2 v12, v13) ----
+
+MIDWAY = (52.3800, 4.9115)       # halfway HOME -> UNI
+NORTH = (52.3950, 4.9115)        # 1.7 km north of MIDWAY
+
+
+def _stays(segs):
+    return [(round(s["lat"], 3), round(s["lon"], 3)) for s in segs if s["kind"] == "stay"]
+
+
+def test_standing_still_on_the_way_is_part_of_the_trip():
+    """Standing still on the way must not become a visit to whatever is nearby. 12 min still halfway, then on the
+    same way: one trip, no visit there."""
+    r1 = ride(1800, HOME, MIDWAY, 15)
+    e1 = r1[-1]["t"] - T0
+    r2 = ride(e1 + 720, MIDWAY, UNI, 15)
+    e2 = r2[-1]["t"] - T0
+    pts = still(0, 1790, HOME) + r1 + still(e1 + 30, e1 + 700, MIDWAY, every=20) + r2 + still(e2 + 10, e2 + 2400, UNI)
+    segs = L.segments(L.l1(pts)[0])
+    assert (round(MIDWAY[0], 3), round(MIDWAY[1], 3)) not in _stays(segs)
+    assert len(_stays(segs)) == 2
+
+
+def test_a_short_stop_at_a_new_spot_is_not_a_visit_even_when_you_turn_back():
+    """A visit needs a decent amount of time at a new spot (12 min standing near home and back was a visit). At a
+    spot never stopped at before, under 20 min is part of the trip whichever way it was left; 25 min is a visit; at
+    a spot you keep going to (the shop and back) 12 min is a visit."""
+    def there_and_back(mins):
+        r1 = ride(1800, HOME, MIDWAY, 15)
+        e1 = r1[-1]["t"] - T0
+        r2 = ride(e1 + 60 * mins + 20, MIDWAY, HOME, 15)
+        e2 = r2[-1]["t"] - T0
+        return still(0, 1790, HOME) + r1 + still(e1 + 30, e1 + 60 * mins, MIDWAY, every=20) + r2 + still(e2 + 10, e2 + 2400, HOME)
+    spot = (round(MIDWAY[0], 3), round(MIDWAY[1], 3))
+    assert spot not in _stays(L.segments(L.l1(there_and_back(12))[0]))
+    assert spot in _stays(L.segments(L.l1(there_and_back(25))[0]))
+    known = [(T0 - 86400 * k, MIDWAY[0], MIDWAY[1]) for k in (2, 5)]
+    assert spot in _stays(L.segments(L.l1(there_and_back(12))[0], known=known))
+
+
+def test_a_spot_you_keep_stopping_at_is_a_visit_even_on_the_way():
+    """A shop on the way to somewhere else: stopped at before, so it is a place, not a pause."""
+    r1 = ride(1800, HOME, MIDWAY, 15)
+    e1 = r1[-1]["t"] - T0
+    r2 = ride(e1 + 720, MIDWAY, NORTH, 15)
+    e2 = r2[-1]["t"] - T0
+    pts = still(0, 1790, HOME) + r1 + still(e1 + 30, e1 + 700, MIDWAY, every=20) + r2 + still(e2 + 10, e2 + 2400, NORTH)
+    known = [(T0 - 86400 * k, MIDWAY[0], MIDWAY[1]) for k in (2, 5)]
+    assert (round(MIDWAY[0], 3), round(MIDWAY[1], 3)) in _stays(L.segments(L.l1(pts)[0], known=known))
+    assert (round(MIDWAY[0], 3), round(MIDWAY[1], 3)) not in _stays(L.segments(L.l1(pts)[0], known=known[:1]))
+
+
+def test_a_long_stop_on_the_way_is_still_a_visit():
+    """Half an hour somewhere on the way is a visit wherever it is."""
+    r1 = ride(1800, HOME, MIDWAY, 15)
+    e1 = r1[-1]["t"] - T0
+    r2 = ride(e1 + 1830, MIDWAY, UNI, 15)
+    e2 = r2[-1]["t"] - T0
+    pts = still(0, 1790, HOME) + r1 + still(e1 + 30, e1 + 1800, MIDWAY, every=20) + r2 + still(e2 + 10, e2 + 2400, UNI)
+    assert (round(MIDWAY[0], 3), round(MIDWAY[1], 3)) in _stays(L.segments(L.l1(pts)[0]))
+
+
+def test_a_spot_you_keep_pausing_at_becomes_a_place():
+    """The third stop at one spot on the way is a visit even if the first two were pauses:
+    pauses count, and are kept on the trip so an incremental rebuild remembers them."""
+    pts, t = still(0, 1790, HOME), 1800
+    for k in range(3):
+        r1 = ride(t, HOME, MIDWAY, 15)
+        e1 = r1[-1]["t"] - T0
+        r2 = ride(e1 + 720, MIDWAY, NORTH, 15)
+        e2 = r2[-1]["t"] - T0
+        r3 = ride(e2 + 1830, NORTH, HOME, 15)
+        e3 = r3[-1]["t"] - T0
+        pts += r1 + still(e1 + 30, e1 + 700, MIDWAY, every=20) + r2 + still(e2 + 10, e2 + 1800, NORTH) + r3 \
+            + still(e3 + 10, e3 + 1800, HOME)
+        t = e3 + 1810
+    segs = L.segments(L.l1(pts)[0])
+    at = [s for s in segs if s["kind"] == "stay" and L.dist((s["lat"], s["lon"]), MIDWAY) < 50]
+    paused = [p for s in segs if s["kind"] == "trip" for p in s["info"].get("pauses", [])]
+    assert len(at) == 1 and len(paused) == 2 and at[0]["t0"] > max(p["t0"] for p in paused)
+    # an incremental rebuild from the third ride, given the two pauses as earlier stops, agrees
+    third = [x for x in pts if x["t"] >= at[0]["t0"] - 1500]
+    known = [(p["t0"], p["lat"], p["lon"]) for p in paused]
+    assert any(s["kind"] == "stay" and L.dist((s["lat"], s["lon"]), MIDWAY) < 50
+               for s in L.segments(L.l1(third)[0], known=known))

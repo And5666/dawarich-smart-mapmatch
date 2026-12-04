@@ -206,6 +206,44 @@ def test_activities_and_edits_reach_the_engine(conn):
 
 
 @needs_db
+def test_phone_heading_reaches_the_engine(conn):
+    """The engine's heading check (engine 2.13.3) needs each fix's course; without it the check does nothing."""
+    from trace import db
+    db.insert_fixes(conn, [{"device_slug": p["device"], "device_kind": p["kind"], "stream": p["stream"],
+                            "ts": datetime.fromtimestamp(p["t"], timezone.utc), "lat": p["lat"], "lon": p["lon"],
+                            "acc": p["acc"], "alt": None, "vacc": None, "speed": 1.3, "course": 90.5, "battery": None,
+                            "battery_state": None, "source": p["source"], "origin_ref": None, "extra": None}
+                           for p in day()])
+    conn.commit()
+    L.rebuild(conn)
+    eng, pts = FakeEngine(), []
+    real = eng.match_trip
+    eng.match_trip = lambda points, *a, **k: (pts.extend(points), real(points, *a, **k))[1]
+    M.run(conn, api=eng, now=datetime.fromtimestamp(T0 + 86400, timezone.utc))
+    assert pts and all(p["course"] == 90.5 and p["velocity"] == 1.3 for p in pts)
+
+
+@needs_db
+def test_the_stays_either_side_reach_the_engine(conn):
+    """Engine 2.13.3 joins the line to the stops' dots: each journey gets the dots of the stays it
+    leaves and reaches, and they are part of what decides whether it is matched again."""
+    _insert(conn, day())
+    L.rebuild(conn)
+    eng, got = FakeEngine(), []
+    real = eng.match_trip
+    eng.match_trip = lambda points, ov=None, opts=None: (got.append(opts), real(points, ov, opts))[1]
+    M.run(conn, api=eng, now=datetime.fromtimestamp(T0 + 86400, timezone.utc))
+    stays = conn.execute("SELECT lat, lon FROM layer_seg WHERE kind = 'stay' AND superseded_at IS NULL ORDER BY t0").fetchall()
+    assert got and "stops" in got[0]
+    s = got[0]["stops"]
+    assert s["start"] == [round(stays[0][0], 6), round(stays[0][1], 6)]
+    assert s["end"] == [round(stays[1][0], 6), round(stays[1][1], 6)]
+    h1 = M.input_hash("e", [], [], {"stops": s})
+    h2 = M.input_hash("e", [], [], {"stops": {**s, "start": [s["start"][0] + 0.001, s["start"][1]]}})
+    assert h1 != h2
+
+
+@needs_db
 def test_open_journey_waits(conn):
     pts = still(0, 1790, HOME) + ride(1800, HOME, UNI, 18)
     _insert(conn, pts)
@@ -369,64 +407,35 @@ def test_compact_keeps_the_engines_unlinked_mark_but_not_on_flights():
     assert out[0].get("u") is True and out[1]["mode"] == "flight" and not out[1].get("u")
 
 
-# ------------------------------------------------- saved match settings ----
-
-def test_saved_settings_become_engine_options():
-    """"What gets snapped" is sent to the engine only when it differs from the engine's own default,
-    so a history matched before the setting existed keeps its hashes."""
-    d = {"match_modes": ["cycle"], "detailed": "snap", "strength": "strict"}
-    assert M.overrides_and_options(0, 1000, [], [], d)[1] == {
-        "strength": "strict", "snap_recorded": True, "match_modes": ["cycle"]}
-    assert M.overrides_and_options(0, 1000, [], [])[1] == {}          # defaults: nothing to send
-    edits = [(0, 1000, "recorded", None, 1), (100, 200, "mode", {"mode": "walk"}, 2),
-             (300, 400, "strength", {"strength": "fill"}, 3), (500, 600, "snap", {"snap": False}, 4)]
-    ov, opts, _ = M.overrides_and_options(0, 1000, [], edits, d)
-    assert opts["match_modes"] == [] and opts["strength"] == "fill" and opts["snap_recorded"] is False
-    assert ov == [{"t0": 100, "t1": 200, "mode": "walk"}]
-
-
-@needs_db
-def test_saved_settings_reach_the_engine(conn):
-    import json as _json
-    _insert(conn, day())
-    L.rebuild(conn)
-    for k, v in (("match_modes", ["cycle"]), ("match_detailed", "snap"), ("match_strength", "strict")):
-        conn.execute("INSERT INTO setting(k, v) VALUES (%s, %s)", (k, _json.dumps(v)))
-    conn.commit()
-    eng = FakeEngine()
-    M.run(conn, api=eng, now=datetime.fromtimestamp(T0 + 86400, timezone.utc))
-    _, _, opts = eng.calls[-1]
-    assert opts == {"strength": "strict", "snap_recorded": True, "match_modes": ["cycle"]}
+def test_a_drawn_stretch_counts_as_the_mode_around_it():
+    """A drawn stretch goes to the engine as mode "raw" so the clicks are kept as they are; it must still count as
+    walking, not drop out of the walking distance."""
+    def seg(mode, kind, t0, t1, km):
+        return {"mode": mode, "pieces": [{"kind": kind, "km": km, "coords": [[52.37, 4.893, t0], [52.371, 4.8934, t1]]}]}
+    res = {"segments": [seg("walk", "matched", 0, 575, 0.8), seg("raw", "join", 575, 594, 0.025),
+                        seg("raw", "raw", 594, 702, 0.158), seg("walk", "matched", 702, 869, 0.3)], "dropped": []}
+    drawn = [{"id": 7, "t0": 594, "t1": 702}]
+    c = M.compact(res, drawn)
+    assert c["modes"] == {"walk": round(0.8 + 0.025 + 0.158 + 0.3, 3)}
+    assert [p["mode"] for p in c["result"]["pieces"]] == ["walk"] * 4
+    plain = M.compact(res)                                # a raw stretch nobody drew stays as recorded
+    assert plain["modes"] == {"walk": 1.1}
 
 
 @needs_db
-def test_spans_only_rematch_the_journey_in_play(conn):
-    _insert(conn, day())
-    _insert(conn, [dict(p, t=p["t"] + 86400) for p in day()])
+def test_a_journey_logged_only_by_phones_is_put_on_the_map(conn):
+    """A phone logging every few seconds made the engine keep walks exactly as recorded (meant for the watch): a line
+    wandering through buildings. A phone-only journey is matched (snap_recorded); a watch journey is left to the
+    engine; the user's own Snap edit wins."""
+    from test_layers import f as fx
+    _insert(conn, day())                                       # phone fixes
     L.rebuild(conn)
     eng = FakeEngine()
-    later = datetime.fromtimestamp(T0 + 2 * 86400, timezone.utc)
-    assert M.run(conn, api=eng, now=later)["matched"] == 2
-    by_t0 = dict(conn.execute("SELECT t0, id FROM layer_match WHERE superseded_at IS NULL").fetchall())
-    first, second = min(by_t0), max(by_t0)
-    t = lambda x: datetime.fromtimestamp(T0 + x, timezone.utc)
-    conn.execute("INSERT INTO match_edit(t0, t1, kind, value, source) VALUES (%s,%s,'mode','{\"mode\":\"walk\"}','test')",
-                 (t(1800), t(1900)))
-    conn.commit()
-    r = M.run(conn, api=eng, now=later, spans=[(t(1800), t(2400))])
-    assert r["checked"] == 1 and r["journeys"] == 1
-    after = dict(conn.execute("SELECT t0, id FROM layer_match WHERE superseded_at IS NULL").fetchall())
-    assert after[first] != by_t0[first] and after[second] == by_t0[second]      # only the edited day moved
-
-
-@needs_db
-def test_edits_carve_round_a_new_span(conn):
-    from trace import matchedit
-    _insert(conn, day())
-    L.rebuild(conn)
-    a, b = conn.execute("SELECT min(t0), max(t1) FROM layer_seg WHERE superseded_at IS NULL").fetchone()
-    mid0, mid1 = a + timedelta(minutes=10), b - timedelta(minutes=10)
-    matchedit.add(conn, {"t0": a, "t1": b, "kind": "mode", "value": {"mode": "walk"}})
-    matchedit.add(conn, {"t0": mid0, "t1": mid1, "kind": "mode", "value": {"mode": "cycle"}})
-    got = {(e["t0"], e["t1"], e["value"]["mode"]) for e in matchedit.live_edits(conn) if e["kind"] == "mode"}
-    assert got == {(a, mid0, "walk"), (mid1, b, "walk"), (mid0, mid1, "cycle")}
+    later = datetime.fromtimestamp(T0 + 86400, timezone.utc)
+    M.run(conn, api=eng, now=later)
+    assert len(eng.calls) == 1 and (eng.calls[0][2] or {}).get("snap_recorded") is True
+    watch = [dict(p, kind="watch") for p in day()]
+    assert M.phone_snap({}, watch) == {}
+    assert M.phone_snap({}, watch[:3] + day()[3:]) == {}       # partly watch: the engine judges per stretch
+    assert M.phone_snap({"snap_recorded": False}, day()) == {"snap_recorded": False}
+    assert fx(0, 1, 1)["kind"] == "phone"

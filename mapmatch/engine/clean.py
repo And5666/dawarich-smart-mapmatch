@@ -79,6 +79,8 @@ def clean(points: list[dict[str, Any]], jitter: bool = False
         dropped.extend(hops)
         out, hops = _unsure_fixes(out)
         dropped.extend(hops)
+        out, hops = _sideways(out)
+        dropped.extend(hops)
         out, hops = _afloat(out)
         dropped.extend(hops)
         out, hops = _settle(out)
@@ -328,6 +330,127 @@ def _unsure_fixes(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list
     return out, hops
 
 
+# Between buildings a phone's position can sit 20-40 m to one side of the street for a
+# few fixes while its heading stays true: the heading comes from the Doppler shift of
+# the satellites' signals, which a reflection off a wall barely moves, the position
+# from their delay, which it does. Seen on a city walk: two fixes at
+# 8-9 m accuracy 28 m off the street, on the next street over, both heading up the street
+# (349 and 338 degrees); the walk was matched round the block. Nobody gets 20 m to the
+# side of the way they are going while heading along it: such a fix is dropped
+# ("course"). Only phones that report a heading are judged, only while moving.
+SIDEWAYS_MIN_M = 15.0      # off the way the headings lead by at least this
+SIDEWAYS_ACC = 2.0         # and by this many times its own accuracy
+SIDEWAYS_MIN_S = 12        # the fixes it is reckoned from are at least this far in time
+SIDEWAYS_MAX_S = 75        # and at most this
+SIDEWAYS_MOVING = 0.6      # m/s of the phone's own speed: below it the heading means nothing
+SIDEWAYS_GOOD_ACC = 20.0   # the fixes it is reckoned from are at least this good
+SIDEWAYS_MIN_LINE_M = 25.0 # and the headings take it at least this far between them
+SIDEWAYS_CLOSE_M = 15.0    # and join them, sideways, within this
+# On a bike the reckoning runs 60-500 m between the fixes it starts from and a 15-20 m
+# miss is its own error, not the fix's: checked against a watch's track of every ride over
+# two months, every fix it took out on a ride was within 3-7 m of the watch. Walking pace only.
+SIDEWAYS_MAX_MPS = 2.5
+# A heading is where the phone pointed at that second. Every 30 s (a sparse logger) three of them
+# miss the zigzag over a crossing: only reckoned over fixes this close.
+SIDEWAYS_MAX_STEP_S = 22
+
+
+def _heading(p: dict[str, Any]) -> float | None:
+    c, v = p.get("course"), p.get("velocity")
+    if c is None or v is None or v < SIDEWAYS_MOVING:
+        return None
+    return float(c) % 360.0
+
+
+def _angle(a: float, b: float) -> float:
+    d = abs(a - b) % 360.0
+    return min(d, 360.0 - d)
+
+
+def _en(a: dict[str, Any], b: dict[str, Any]) -> tuple[float, float]:
+    """b - a in metres east, north."""
+    k = 111320.0 * math.cos(math.radians(a["lat"]))
+    return (b["lon"] - a["lon"]) * k, (b["lat"] - a["lat"]) * 110540.0
+
+
+def _reckon(seq: list[dict[str, Any]]) -> tuple[float, float] | None:
+    """Where the phone's own speeds and headings take it from seq[0] to seq[-1] (metres east,
+    north), or None when one of them gives no heading. Each step goes at the mean of its two
+    speeds, along the mean of its two headings."""
+    e = n = 0.0
+    for p, q in zip(seq, seq[1:]):
+        hp, hq = _heading(p), _heading(q)
+        if hp is None or hq is None:
+            return None
+        x = math.sin(math.radians(hp)) + math.sin(math.radians(hq))
+        y = math.cos(math.radians(hp)) + math.cos(math.radians(hq))
+        if math.hypot(x, y) < 1e-6:
+            return None                     # turned right round between two fixes
+        d = (p["velocity"] + q["velocity"]) / 2.0 * (q["timestamp"] - p["timestamp"])
+        e += d * x / math.hypot(x, y)
+        n += d * y / math.hypot(x, y)
+    return e, n
+
+
+def _sideways(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Each fix is judged against the way the phone's own headings and speeds lead from a
+    good fix 12-75 s before it to one 12-75 s after it (dead reckoning, round every bend
+    the phone itself went round), with what the reckoning misses at the far end spread
+    over the time between (speeds are the shakier half). When that path joins the two
+    good fixes without a sideways jump of its own, and the fix sits 18 m and twice its
+    accuracy off it sideways, the position was reflected: the walk was not there."""
+    n = len(out)
+    if n < 3 or not any(p.get("course") is not None for p in out):
+        return out, []
+
+    def good(p: dict[str, Any]) -> bool:
+        return (p.get("accuracy") or 99.0) <= SIDEWAYS_GOOD_ACC and _heading(p) is not None
+
+    gone: set[int] = set()
+    for i in range(1, n - 1):
+        b = out[i]
+        hb = _heading(b)
+        if hb is None:
+            continue
+        t = b["timestamp"]
+        k0 = next((k for k in range(i - 1, -1, -1) if t - out[k]["timestamp"] >= SIDEWAYS_MIN_S
+                   and k not in gone and good(out[k])), None)
+        k1 = next((k for k in range(i + 1, n) if out[k]["timestamp"] - t >= SIDEWAYS_MIN_S
+                   and good(out[k])), None)
+        if k0 is None or k1 is None:
+            continue
+        a, c = out[k0], out[k1]
+        if t - a["timestamp"] > SIDEWAYS_MAX_S or c["timestamp"] - t > SIDEWAYS_MAX_S:
+            continue
+        if any((p.get("velocity") or 0.0) > SIDEWAYS_MAX_MPS for p in out[k0:k1 + 1]) or \
+                any(q["timestamp"] - p["timestamp"] > SIDEWAYS_MAX_STEP_S for p, q in zip(out[k0:k1], out[k0 + 1:k1 + 1])):
+            continue
+        whole = _reckon(out[k0:k1 + 1])          # headings of every fix count, positions only a's and c's
+        upto = _reckon(out[k0:i + 1])
+        if whole is None or upto is None or math.hypot(*whole) < SIDEWAYS_MIN_LINE_M:
+            continue
+        oe, on = _en(a, c)
+        miss_e, miss_n = oe - whole[0], on - whole[1]
+        # The two good fixes must agree with the headings between them: a sideways miss at
+        # the far end means one of them is off, and nothing can be said about the middle.
+        ue, un = whole[0] / math.hypot(*whole), whole[1] / math.hypot(*whole)
+        if abs(miss_e * un - miss_n * ue) > SIDEWAYS_CLOSE_M:
+            continue
+        f = (t - a["timestamp"]) / (c["timestamp"] - a["timestamp"])
+        be, bn = _en(a, b)
+        re, rn = be - (upto[0] + f * miss_e), bn - (upto[1] + f * miss_n)
+        side = (math.cos(math.radians(hb)), -math.sin(math.radians(hb)))    # unit east, north to its right
+        if abs(re * side[0] + rn * side[1]) >= max(SIDEWAYS_MIN_M, SIDEWAYS_ACC * (b.get("accuracy") or 99.0)):
+            gone.add(i)
+    if not gone:
+        return out, []
+    hops = []
+    for i in sorted(gone):
+        out[i]["_drop"] = "course"
+        hops.append(out[i])
+    return [p for i, p in enumerate(out) if i not in gone], hops
+
+
 # A trip ends where you stop: in a shop, at a desk. Indoors the last fixes (and the
 # first ones of the trip out again) scatter over a hundred metres and draw a star
 # over the building. Where a trip's end is such a tangle, it is the way in and one
@@ -357,16 +480,23 @@ def _settle(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[
         path = sum(_m(a, b) for a, b in zip(run, run[1:]))
         door = next((k for k, p in enumerate(run) if ground.indoors(p["lat"], p["lon"])), None) \
             if len(run) >= 3 and ground.available() else None
+        # Still on the move: fixes the phone is sure of, going at a walk or more, a step at
+        # a time in the way it heads. Nothing up to the last of them is a tangle or "inside"
+        # (a walk to a building lost its last 90 s, 25 fixes at 2-5 m, 1.2 m/s,
+        # because one fix at the start of them was under a roof).
+        last = _last_moving(run, rev)
         if door is not None and len(run) - door >= 3 and max(_m(run[door], p) for p in run[door + 1:]) <= SETTLE_DOOR_M:
             # The basemap says this end is inside a building, and from the first fix under
             # its roof nothing gets further than a room or two away: the trip has arrived
             # (or not yet left). A walk past shop fronts drifts under roofs too, but goes on.
-            gone = run[door + 1:]
+            gone = run[max(door, last) + 1:]
         elif path < SETTLE_PATH_M or path < SETTLE_RATIO * _m(run[0], run[-1]):
             continue
         else:
             centre = min(run[1:], key=lambda p: _m(p, {"lat": lat, "lon": lon}))
-            gone = [p for p in run[1:] if p is not centre]
+            gone = [p for p in run[max(1, last + 1):] if p is not centre]
+        if not gone:
+            continue
         for p in gone:
             p["_drop"] = "jitter"
         dropped.extend(gone)
@@ -375,13 +505,95 @@ def _settle(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[
     return out, dropped
 
 
+MOVING_MPS = 0.8           # the phone's own speed
+MOVING_ACC_M = 15.0        # from a fix at least this good
+MOVING_RUN = 3             # this many such fixes in a row,
+MOVING_STEP_M = 3.0        # each this far on from the one before,
+MOVING_HEAD_DEG = 60.0     # in the way the phone heads (when it says)
+MOVING_STEP_MPS = 0.5      # or, with no speed to go by, a step at this pace in the way it heads
+
+
+def _last_moving(run: list[dict[str, Any]], rev: bool = False) -> int:
+    """Index of the last fix in `run` that ends a steady walk (MOVING_RUN fixes in a row
+    the phone is sure of, moving and making way), or -1. The rest of the run is what
+    a stop may set aside. rev: the run goes back in time (the start of a trip)."""
+    from .geo import bearing
+
+    def ok(k: int) -> bool:
+        p = run[k]
+        v = p.get("velocity")
+        if (p.get("accuracy") or 99.0) > MOVING_ACC_M:
+            return False
+        fast = v is not None and v >= MOVING_MPS
+        if k == 0:
+            return fast
+        q = run[k - 1]
+        step = _m(q, p)
+        if step < MOVING_STEP_M:
+            return False
+        h = _heading(p)
+        way = bearing(p["lat"], p["lon"], q["lat"], q["lon"]) if rev else bearing(q["lat"], q["lon"], p["lat"], p["lon"])
+        if fast:
+            return h is None or _angle(h, way) <= MOVING_HEAD_DEG
+        # The phone's speed can sit low or at 0 on a real walk (0.2-0.9 m/s at a walk) while its heading
+        # is steady: a fix whose own heading agrees with the step it made, at walking pace, is walking too. Indoor
+        # scatter jumps about but has no heading (or one that disagrees with its jumps).
+        dt = abs(p["timestamp"] - q["timestamp"]) or 1.0
+        c = p.get("course")                  # raw: _heading ignores it below SIDEWAYS_MOVING, which is this case
+        return c is not None and step / dt >= MOVING_STEP_MPS and _angle(float(c) % 360.0, way) <= MOVING_HEAD_DEG
+
+    streak, last = 0, -1
+    for k in range(len(run)):
+        streak = streak + 1 if ok(k) else 0
+        if streak >= MOVING_RUN:
+            last = k
+    return last
+
+
 AFLOAT_M = 250.0       # fixes on water that get this far are a boat, not an error
 
 
+SHORE_M = 30.0         # a fix on water this close to dry ground was on the bank: it is moved there, not dropped
+SHORE_STEP_M = 3.0
+SHORE_BEARINGS = 16
+
+
+def _shore(p: dict[str, Any], before: dict[str, Any] | None, after: dict[str, Any] | None) -> tuple[float, float] | None:
+    """The nearest dry ground within SHORE_M of a fix on water, on the side the walk is on: of the dry points on the
+    first two rings that have any, the one that keeps the way from the fix before to the fix after shortest."""
+    found: list[tuple[float, float, float]] = []
+    r, rings = SHORE_STEP_M, 0
+    cos = math.cos(math.radians(p["lat"]))
+    while r <= SHORE_M and rings < 2:
+        ring = []
+        for k in range(SHORE_BEARINGS):
+            a = 2 * math.pi * k / SHORE_BEARINGS
+            lat = p["lat"] + r * math.cos(a) / 111320.0
+            lon = p["lon"] + r * math.sin(a) / (111320.0 * cos)
+            if not ground.wet(lat, lon):
+                ring.append((lat, lon, r))
+        if ring or found:
+            found += ring
+            rings += 1
+        r += SHORE_STEP_M
+    if not found:
+        return None
+
+    def cost(c: tuple[float, float, float]) -> float:
+        x = c[2]
+        for q in (before, after):
+            if q is not None:
+                x += haversine(c[0], c[1], q["lat"], q["lon"])
+        return x
+    best = min(found, key=cost)
+    return best[0], best[1]
+
+
 def _afloat(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Fixes the basemap puts on water (and not on a bridge) are dropped, unless a run
-    of them travels: a ferry crossing is a journey, a fix out in the harbour beside a
-    quayside walk is an error."""
+    """Fixes the basemap puts on water (and not on a bridge), unless a run of them travels (a ferry crossing is a
+    journey): one within SHORE_M of dry ground is moved onto it, on the walk's side (a quayside walk drawn a few metres
+    out in the harbour); one further out is an error and is dropped. Dropping them all cut the start off quayside walks:
+    the first 5 fixes along a quay went and the line began 300 m on."""
     if not ground.available():
         return out, []
     wet = [ground.wet(p["lat"], p["lon"]) for p in out]
@@ -395,7 +607,15 @@ def _afloat(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[
         while j + 1 < n and wet[j + 1]:
             j += 1
         if _m(out[i], out[j]) < AFLOAT_M:
-            gone.extend(out[i:j + 1])
+            before = out[i - 1] if i > 0 else None
+            after = out[j + 1] if j + 1 < n else None
+            for p in out[i:j + 1]:
+                at = _shore(p, before, after)
+                if at is None:
+                    gone.append(p)
+                else:
+                    p["_shore"] = (p["lat"], p["lon"])
+                    p["lat"], p["lon"] = at
         i = j + 1
     for p in gone:
         p["_drop"] = "water"

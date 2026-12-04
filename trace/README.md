@@ -136,7 +136,8 @@ Tests that need a database are skipped without `TRACE_TEST_DSN`; they drop and r
 at real data. Every test uses synthetic tracks around a sample city.
 
 Layout: `server/trace/` the FastAPI server (`app.py` routes and background job, `layers.py` L1/L2, `match.py` L3,
-`naming.py` L4, `webapi.py` the app API, `schema.sql`), `server/geo/` offline place data, `web/` the pages,
+`naming.py` L4, `webapi.py` the app API, `matcher.py` the Map matcher's API, `cache.py` slow results kept per data
+version, `schema.sql`), `server/geo/` offline place data, `web/` the pages,
 `android/` the logger, `docs/` the API and the app protocol, `tools/` helpers.
 
 Command-line jobs inside the container: `python -m trace.layers --rebuild` (after changing layer rules),

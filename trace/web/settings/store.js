@@ -20,6 +20,7 @@ export const DEFAULTS = {
   speed_color_scale: SPEED_SCALE,
   point_size: 'medium',           // small | medium | large
   layer_routes: true, layer_points: false, layer_flights: true, layer_visits: true, layer_places: false, layer_heatmap: false,
+  layer_notes: false, layer_hexagons: false, layer_fog: false, layer_scratch: false,
   heatmap_scope: 'all',           // all | view
   base_road_labels: true, base_buildings: true, base_address_labels: true, base_pois: true, base_place_labels: true, base_water_labels: true,
 };

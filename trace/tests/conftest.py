@@ -13,3 +13,7 @@ sys.path.insert(0, os.path.join(HERE, "..", ".."))          # the mapmatch engin
 os.environ.setdefault("TRACE_TZ", "Europe/Lisbon")
 os.environ.setdefault("TRACE_AUTH", "off")                   # test_app.py turns the password on where it tests it
 os.environ.setdefault("TRACE_BACKGROUND", "off")              # tests run the jobs themselves
+# Tests check exact results after each write: no warm-up thread at app start, and no 'kept result while a fresh one
+# is worked out' from the result cache (server/trace/cache.py).
+os.environ.setdefault("TRACE_WARM", "0")
+os.environ.setdefault("TRACE_CACHE_STALE", "0")

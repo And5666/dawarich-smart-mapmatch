@@ -47,7 +47,7 @@ export function loadMapLib() {
   return libP;
 }
 /* the map page's offline basemap (web/trace.js baseStyle) */
-export function baseStyle() {
+function baseStyle() {
   const flavor = isDark() ? 'dark' : 'light', base = new URL('/lib/', location.href).href;
   if (window.pmtiles && window.basemaps && BASEMAP) {
     return { version: 8, glyphs: base + 'fonts/{fontstack}/{range}.pbf', sprite: base + 'sprites/v4/' + flavor,

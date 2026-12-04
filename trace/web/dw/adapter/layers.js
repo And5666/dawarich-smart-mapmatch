@@ -231,8 +231,12 @@ export class DayLayers {
   bind() {
     const m = this.map;
     const on = (ev, layer, fn) => { m.on(ev, layer, fn); this.handlers.push([ev, layer, fn]); };
-    on('click', 'trace-route-hit', e => { if (e._visitHit || e._placeHit) return; const f = e.features && e.features[0]; if (f) { e._routeHit = true; this.opts.onRouteClick({ t0: +f.properties.t0, t1: +f.properties.t1 }); } });
-    on('click', 'trace-tiles-hit', e => { if (e._visitHit || e._placeHit || e._routeHit) return; const f = e.features && e.features[0]; if (f) { e._routeHit = true; this.opts.onRouteClick({ t0: +f.properties.t0 * 1000, t1: +f.properties.t1 * 1000, tile: true }); } });
+    // a tap on something drawn over the lines (a marker, a popup, a note) is that thing's tap, never a route's (tapping a
+    // marker opened the route underneath and moved the day)
+    const over = e => { const t = e.originalEvent && e.originalEvent.target;
+      return !!(t && t.closest && t.closest('.maplibregl-marker, .maplibregl-popup')) || (!!m.getLayer('notes') && m.queryRenderedFeatures(e.point, { layers: ['notes'] }).length > 0); };
+    on('click', 'trace-route-hit', e => { if (e._visitHit || e._placeHit || over(e)) return; const f = e.features && e.features[0]; if (f) { e._routeHit = true; this.opts.onRouteClick({ t0: +f.properties.t0, t1: +f.properties.t1 }); } });
+    on('click', 'trace-tiles-hit', e => { if (e._visitHit || e._placeHit || e._routeHit || over(e)) return; const f = e.features && e.features[0]; if (f) { e._routeHit = true; this.opts.onRouteClick({ t0: +f.properties.t0 * 1000, t1: +f.properties.t1 * 1000, tile: true }); } });
     on('click', 'visits', e => { const f = e.features && e.features[0]; if (f) { e._visitHit = true; this.opts.onVisitClick(f.properties.id); } });
     for (const l of ['trace-route-hit', 'trace-tiles-hit', 'visits']) {
       on('mouseenter', l, () => { m.getCanvas().style.cursor = 'pointer'; });

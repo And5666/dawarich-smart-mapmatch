@@ -22,7 +22,10 @@
   "./dw/maps_maplibre/components/range_statistics": "./dw/maps_maplibre/components/range_statistics.js",
   "./dw/maps_maplibre/components/visit_card": "./dw/maps_maplibre/components/visit_card.js",
   "./dw/maps_maplibre/layers/base_layer": "./dw/maps_maplibre/layers/base_layer.js",
+  "./dw/maps_maplibre/layers/fog_hexagon_source": "./dw/maps_maplibre/layers/fog_hexagon_source.js",
+  "./dw/maps_maplibre/layers/fog_layer": "./dw/maps_maplibre/layers/fog_layer.js",
   "./dw/maps_maplibre/layers/heatmap_layer": "./dw/maps_maplibre/layers/heatmap_layer.js",
+  "./dw/maps_maplibre/layers/notes_layer": "./dw/maps_maplibre/layers/notes_layer.js",
   "./dw/maps_maplibre/layers/places_layer": "./dw/maps_maplibre/layers/places_layer.js",
   "./dw/maps_maplibre/layers/recent_point_layer": "./dw/maps_maplibre/layers/recent_point_layer.js",
   "./dw/maps_maplibre/layers/replay_marker_layer": "./dw/maps_maplibre/layers/replay_marker_layer.js",
@@ -39,16 +42,21 @@
   "./dw/maps_maplibre/utils/flight_arcs": "./dw/maps_maplibre/utils/flight_arcs.js",
   "./dw/maps_maplibre/utils/geojson_transformers": "./dw/maps_maplibre/utils/geojson_transformers.js",
   "./dw/maps_maplibre/utils/geometry": "./dw/maps_maplibre/utils/geometry.js",
+  "./dw/maps_maplibre/utils/h3_resolution": "./dw/maps_maplibre/utils/h3_resolution.js",
   "./dw/maps_maplibre/utils/html_label_manager": "./dw/maps_maplibre/utils/html_label_manager.js",
   "./dw/maps_maplibre/utils/marker_theme": "./dw/maps_maplibre/utils/marker_theme.js",
   "./dw/maps_maplibre/utils/month_grid": "./dw/maps_maplibre/utils/month_grid.js",
   "./dw/maps_maplibre/utils/tile_freshness": "./dw/maps_maplibre/utils/tile_freshness.js",
+  "h3-js": "./dw/vendor/h3-js.js",
   "i18n": "./dw/i18n.js",
   "maplibre-gl": "./dw/adapter/maplibre-gl.js",
   "maps_maplibre/components/range_statistics": "./dw/maps_maplibre/components/range_statistics.js",
   "maps_maplibre/components/visit_card": "./dw/maps_maplibre/components/visit_card.js",
   "maps_maplibre/layers/base_layer": "./dw/maps_maplibre/layers/base_layer.js",
+  "maps_maplibre/layers/fog_hexagon_source": "./dw/maps_maplibre/layers/fog_hexagon_source.js",
+  "maps_maplibre/layers/fog_layer": "./dw/maps_maplibre/layers/fog_layer.js",
   "maps_maplibre/layers/heatmap_layer": "./dw/maps_maplibre/layers/heatmap_layer.js",
+  "maps_maplibre/layers/notes_layer": "./dw/maps_maplibre/layers/notes_layer.js",
   "maps_maplibre/layers/places_layer": "./dw/maps_maplibre/layers/places_layer.js",
   "maps_maplibre/layers/recent_point_layer": "./dw/maps_maplibre/layers/recent_point_layer.js",
   "maps_maplibre/layers/replay_marker_layer": "./dw/maps_maplibre/layers/replay_marker_layer.js",
@@ -65,6 +73,7 @@
   "maps_maplibre/utils/flight_arcs": "./dw/maps_maplibre/utils/flight_arcs.js",
   "maps_maplibre/utils/geojson_transformers": "./dw/maps_maplibre/utils/geojson_transformers.js",
   "maps_maplibre/utils/geometry": "./dw/maps_maplibre/utils/geometry.js",
+  "maps_maplibre/utils/h3_resolution": "./dw/maps_maplibre/utils/h3_resolution.js",
   "maps_maplibre/utils/html_label_manager": "./dw/maps_maplibre/utils/html_label_manager.js",
   "maps_maplibre/utils/marker_theme": "./dw/maps_maplibre/utils/marker_theme.js",
   "maps_maplibre/utils/month_grid": "./dw/maps_maplibre/utils/month_grid.js",
@@ -134,40 +143,29 @@
           <span class="layer-tile__label">Heatmap</span>
           <span id="lt-heat" class="sr-only">Where time was spent (H)</span>
         </label>
-        <label class="layer-tile layer-tile--soon" title="Geotagged photos (Coming: needs the photo library linked)">
-          <input type="checkbox" class="layer-tile__input" disabled aria-describedby="lt-photos">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="layer-tile__icon"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
-          <span class="layer-tile__label">Photos</span>
-          <span class="layer-tile__badge tl-soon">Soon</span>
-          <span id="lt-photos" class="sr-only">Geotagged photos. Coming: needs the photo library linked</span>
-        </label>
-        <label class="layer-tile layer-tile--soon" title="Your map notes (Coming with the Notes page)">
-          <input type="checkbox" class="layer-tile__input" disabled aria-describedby="lt-notes">
+        <label class="layer-tile" title="Your map notes">
+          <input type="checkbox" class="layer-tile__input" data-layer="notes" aria-describedby="lt-notes">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="layer-tile__icon"><path d="M15.5 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3Z"/><path d="M15 3v6h6"/></svg>
           <span class="layer-tile__label">Notes</span>
-          <span class="layer-tile__badge tl-soon">Soon</span>
-          <span id="lt-notes" class="sr-only">Your map notes. Coming with the Notes page</span>
+          <span id="lt-notes" class="sr-only">Your map notes</span>
         </label>
-        <label class="layer-tile layer-tile--soon" title="Point density as hexagonal cells (Coming: needs the hexagon grid on the server)">
-          <input type="checkbox" class="layer-tile__input" disabled aria-describedby="lt-hexagons">
+        <label class="layer-tile" title="Time recorded per hexagon">
+          <input type="checkbox" class="layer-tile__input" data-layer="hex" aria-describedby="lt-hexagons">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="layer-tile__icon"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
           <span class="layer-tile__label">Hexagons</span>
-          <span class="layer-tile__badge tl-soon">Soon</span>
-          <span id="lt-hexagons" class="sr-only">Point density as hexagonal cells. Coming: needs the hexagon grid on the server</span>
+          <span id="lt-hexagons" class="sr-only">Time recorded per hexagon</span>
         </label>
-        <label class="layer-tile layer-tile--soon" title="Explored areas (Coming: needs the explored-cells layer)">
-          <input type="checkbox" class="layer-tile__input" disabled aria-describedby="lt-fog">
+        <label class="layer-tile" title="Darkens everywhere you have never been (all time)">
+          <input type="checkbox" class="layer-tile__input" data-layer="fog" aria-describedby="lt-fog">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="layer-tile__icon"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
           <span class="layer-tile__label">Fog of war</span>
-          <span class="layer-tile__badge tl-soon">Soon</span>
-          <span id="lt-fog" class="sr-only">Explored areas. Coming: needs the explored-cells layer</span>
+          <span id="lt-fog" class="sr-only">Darkens everywhere you have never been (all time)</span>
         </label>
-        <label class="layer-tile layer-tile--soon" title="Countries visited (Coming: needs country boundaries offline)">
-          <input type="checkbox" class="layer-tile__input" disabled aria-describedby="lt-scratch">
+        <label class="layer-tile" title="Countries you have been to (all time)">
+          <input type="checkbox" class="layer-tile__input" data-layer="scratch" aria-describedby="lt-scratch">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="layer-tile__icon"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
           <span class="layer-tile__label">Scratch map</span>
-          <span class="layer-tile__badge tl-soon">Soon</span>
-          <span id="lt-scratch" class="sr-only">Countries visited. Coming: needs country boundaries offline</span>
+          <span id="lt-scratch" class="sr-only">Countries you have been to (all time)</span>
         </label>
           </div>
           <div class="layer-options">

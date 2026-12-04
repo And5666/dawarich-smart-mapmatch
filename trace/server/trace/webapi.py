@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import db, edits, exports, imports, insights as ins, jobs, layers, matchedit, places, trips
+from . import cache, db, edits, explore, exports, geo, imports, insights as ins, layers, places, trips
 from .events import event
 from .guard import json_body, upload_guard, write_guard
 from .parse import _ts
@@ -58,7 +58,18 @@ async def api_insights(year: int | None = None):
     y = year or now_year
     if not 1990 <= y <= now_year + 1:
         raise HTTPException(400, "bad year")
-    return _json(await _run(lambda c: ins.insights(c, y, now_year)))
+    return _json(await _run(lambda c: cache.get(c, ("insights", y), lambda c2: ins.insights(c2, y, now_year))))
+
+
+@router.get("/insights/countries")
+async def api_countries(start: str | None = None, end: str | None = None):
+    """Scratch map: the countries visited over start..end (open = all time), with their outlines."""
+    t0, t1 = _when(start, False), _when(end, True)
+    if t0 is None and t1 is None:
+        cs = await _run(lambda c: cache.get(c, ("countries",), lambda c2: ins.visited(c2, None, None)))
+    else:
+        cs = await _run(lambda c: ins.visited(c, t0, t1))
+    return _json({"countries": cs, "shapes": await run_in_threadpool(geo.shapes, [c["code"] for c in cs])})
 
 
 @router.get("/trips")
@@ -203,70 +214,6 @@ async def post_settings(request: Request):
     r = await _run(lambda c: edits.set_settings(c, b))
     event("edit", what="settings", keys=",".join(r["keys"])[:200], saved=r["saved"])
     return _json(r)
-
-
-# ------------------------------------------------------------------ matching
-@router.get("/match/journeys")
-async def api_match_journeys(start: str | None = None, end: str | None = None, status: str | None = None,
-                             limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0)):
-    """Every journey, newest first, with its match state; the Match page's list."""
-    s, e = _when(start, False), _when(end, True)
-    return _json(await _run(lambda c: matchedit.listing(c, s, e, status, limit, offset)))
-
-
-@router.get("/match/journey")
-async def api_match_journey(t0: str, t1: str):
-    """One journey for the editor: matched pieces, recorded fixes, holes, edits in force, earlier versions."""
-    return _json(await _run(lambda c: matchedit.detail(c, t0, t1)))
-
-
-@router.post("/match/edit", dependencies=[Depends(write_guard)])
-async def api_match_edit(request: Request):
-    b = await json_body(request)
-    r = await _run(lambda c: matchedit.add(c, b))
-    jobs.wake()
-    event("edit", what="match", id=r["id"], edit_kind=r["kind"], revoked=len(r["revoked"]))
-    return _json({**r, "pending": True}, 201)
-
-
-@router.post("/match/edit/revoke", dependencies=[Depends(write_guard)])
-async def api_match_revoke(request: Request):
-    b = await json_body(request)
-    r = await _run(lambda c: matchedit.revoke(c, int(b.get("id") or 0)))
-    jobs.wake()
-    event("edit", what="match", id=r["revoked"], op="revoke")
-    return _json({**r, "pending": True})
-
-
-@router.post("/match/edit/clear", dependencies=[Depends(write_guard)])
-async def api_match_clear(request: Request):
-    b = await json_body(request)
-    kinds = b.get("kinds")
-    r = await _run(lambda c: matchedit.clear(c, b.get("t0"), b.get("t1"), kinds))
-    jobs.wake()
-    event("edit", what="match", op="clear", count=len(r["revoked"]))
-    return _json({**r, "pending": True})
-
-
-@router.get("/match/rematch")
-async def api_match_rematch_status():
-    return _json(jobs.status())
-
-
-@router.post("/match/rematch", dependencies=[Depends(write_guard)])
-async def api_match_rematch(request: Request):
-    """Start a re-match: every journey ('all'), only those with new fixes/edits ('dirty'), or the one in the
-    editor ('journey')."""
-    b = await json_body(request)
-    scope = b.get("scope") or "all"
-    if scope not in ("all", "dirty", "journey"):
-        raise HTTPException(400, "scope must be all, dirty or journey")
-    span = matchedit.span(b.get("t0"), b.get("t1")) if scope == "journey" else None
-    r = jobs.start_rematch(scope, span)
-    if r.get("error"):
-        raise HTTPException(409, r["error"])
-    event("rematch", what="start", scope=scope)
-    return _json(r, 202)
 
 
 @router.post("/imports", dependencies=[Depends(upload_guard)])

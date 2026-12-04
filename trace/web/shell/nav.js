@@ -1,21 +1,22 @@
 /* Trace top navigation: Dawarich's navbar (app/views/shared/_navbar.html.erb) for Trace's sections. Every Trace page:
      import { mountNav } from '/shell/nav.js'; mountNav('insights');
    It inserts a <nav class="trace-nav"> as the first child of the page's <main> (or <body>). Layout as Dawarich: start = brand + theme toggle, centre = Map, Trips, Insights,
-   "My data" menu (Points, Places, Notes, Import / export), end = help menu + Settings. Below 1024 px the centre folds into
+   "My data" menu (Points, Places, Notes, Import / export), Map matcher (a tab right of My data), end = help menu + Settings. Below 1024 px the centre folds into
    Dawarich's mobile menu (hamburger dropdown on the left). Menus are <details> that close each other (Dawarich gives them
    one name="navbar-menu"), close on Escape and on a click outside. Own code; the stylesheet is nav.css (loaded here). */
 export const SECTIONS = [
   ['map', 'Map', '/'],
   ['trips', 'Trips', '/trips/'],
-  ['match', 'Match', '/match/'],
   ['insights', 'Insights', '/insights/'],
   ['places', 'Places', '/places/'],
   ['points', 'Points', '/points/'],
   ['notes', 'Notes', '/notes/'],
+  ['matcher', 'Map matcher', '/matcher/'],
   ['data', 'Import / export', '/data/'],
   ['settings', 'Settings', '/settings/'],
 ];
-const TOP = ['map', 'trips', 'match', 'insights'];
+const TOP = ['map', 'trips', 'insights'];
+const AFTER = ['matcher'];   // top-level tabs to the right of "My data"
 const MY_DATA = ['points', 'places', 'notes', 'data'];
 const ICON = {   // Lucide outlines, as Dawarich's icon helper draws them
   menu: '<path d="M4 6h16M4 12h8m-8 6h16"/>',
@@ -68,6 +69,7 @@ export function mountNav(active, root = document.querySelector('main') || docume
         ${TOP.map(k => `<li>${link(k, active)}</li>`).join('')}
         <li class="trace-nav__label">My data</li>
         ${MY_DATA.map(k => `<li>${link(k, active, 'trace-nav__sub')}</li>`).join('')}
+        ${AFTER.map(k => `<li>${link(k, active)}</li>`).join('')}
         <li class="trace-nav__divider" role="separator"></li>
         <li>${link('settings', active)}</li>
         <li><button type="button" data-act="theme">${svg(th.icon)}<span data-theme-text>${th.label}</span></button></li>
@@ -86,6 +88,7 @@ export function mountNav(active, root = document.querySelector('main') || docume
           <ul class="trace-nav__dropdown" role="list">${MY_DATA.map(k => `<li>${link(k, active)}</li>`).join('')}</ul>
         </details>
       </li>
+      ${AFTER.map(k => `<li>${link(k, active)}</li>`).join('')}
     </ul>
   </div>
   <div class="trace-nav__end">

@@ -1,10 +1,11 @@
 """Trace layers: L1 track and L2 stays + trips.
 
 L1 track = one person track worked out from raw on demand (never stored, so it can never go stale):
-  * fixes worse than ACC_MAX metres are left out ('acc');
+  * fixes worse than ACC_MAX metres are left out ('acc'), and fixes the app flagged provider 'gps-dubious' ('dubious');
   * per minute only one source is kept when several sent (two phone profiles, the app next to another logger,
     a watch next to the phone, an imported GPX next to the live phone): rank first (watch > app > the rest,
     so the watch wins during rides), then the densest, then the best median accuracy ('dup');
+  * a fix claiming speed 0 between moving, clearly more accurate fixes of the same source is left out ('still');
   * single-point spikes are left out ('jump'): both legs faster than JUMP_MPS, or an out-and-back of more
     than SPIKE_M within SPIKE_S seconds.
 L2 = stays and the trips and gaps between them, stored in layer_seg. A rebuild never deletes: rows a new build
@@ -25,15 +26,24 @@ from collections import defaultdict
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from .config import TZ
 
-L1_VER = 2
-L2_VER = 8          # v3: activities (e.g. a sports watch) set the mode of the legs they cover; v4: flights;
+L1_VER = 4          # v3: 'still' fixes (speed 0, worse than moving neighbours) left out; v4: 'still' also on slow walks
+                    # (2x the moving neighbours' accuracy)
+L2_VER = 13         # v3: activities (e.g. a sports watch) set the mode of the legs they cover; v4: flights;
                     # v5: back-to-back stays < 1 min apart within 150 m are one visit;
                     # v6: a stay is cut at 30 h of silence (no fix, no heartbeat);
                     # v7: stays aren't merged over a real excursion (> 250 m away and back);
                     # v8: a short bike-speed leg between two vehicle legs is the vehicle in slow traffic
+                    # v9: band speed skips fixes much worse than their neighbours;
+                    # v10: leg km + top speed on the leg's good fixes, top held >= 10 s;
+                    # v11: inside an activity only a still stop is a stay; a stay's dot is where the time was spent
+                    #      (time-weighted), the walk in/out inside the stay radius is part of the trip;
+                    # v12: a short stop on the way (left onward, not a spot stopped at before) is part of the trip;
+                    # v13: a new spot needs 20 min to be a visit, whichever way it was left
 ACC_MAX = 100.0          # m: worse fixes stay in raw but not in the track
 JUMP_MPS = 70.0          # faster than any train on both legs = a spike
 SPIKE_M, SPIKE_S = 500.0, 120.0
+DEAD_NB_S, DEAD_SLOW_MPS, DEAD_WIDE_M = 30.0, 0.5, 12.0   # slow walks (see dead_fixes)
+DEAD_S, DEAD_MPS, DEAD_ACC_M = 20.0, 0.8, 3.0     # 'still' fixes (dead_fixes): neighbours within 20 s moving 0.8 m/s+
 JIT_PATH_M, JIT_DISP, JIT_MPS, JIT_WIN_S, JIT_MAXN, JIT_ACC = 400.0, 0.3, 6.0, 240.0, 12, 50.0
 RANK = {"watch": 3, "app": 2}
 # stay rule constants (tuned on real phone days: 150 m / 10 min stays, 80 m trim, 2-min smoothed legs)
@@ -59,14 +69,20 @@ def rank(f: dict) -> int:
     return RANK.get(f["kind"], RANK.get(f["source"], 1))
 
 
-def l1(fixes: list[dict]) -> tuple[list[dict], dict[str, int]]:
+def l1(fixes: list[dict], why: dict | None = None) -> tuple[list[dict], dict[str, int]]:
     """fixes: dicts with id, t (epoch s), lat, lon, acc, speed, device, kind, stream, source; sorted by t.
-    Returns (kept fixes in time order, {reason: count left out})."""
+    Returns (kept fixes in time order, {reason: count left out}). `why`, when given, is filled with {fix id: reason}
+    for every fix left out (the Map matcher page shows it; nothing else changes)."""
     out: dict[str, int] = defaultdict(int)
+    note = (lambda f, r: why.__setitem__(f["id"], r)) if why is not None else (lambda f, r: None)
     good = []
     for f in fixes:
-        if f["acc"] is not None and f["acc"] > ACC_MAX:
+        if f.get("provider") == "gps-dubious":       # the app flagged it a GPS restart artefact
+            out["dubious"] += 1
+            note(f, "dubious")
+        elif f["acc"] is not None and f["acc"] > ACC_MAX:
             out["acc"] += 1
+            note(f, "acc")
         else:
             good.append(f)
     buckets: dict[int, list[dict]] = defaultdict(list)
@@ -85,15 +101,26 @@ def l1(fixes: list[dict]) -> tuple[list[dict], dict[str, int]]:
                 return (rank(g[0]), len(g), -(statistics.median(accs) if accs else 999.0), str(k))
             best = max(srcs, key=score)
             out["dup"] += len(fs) - len(srcs[best])
+            for k in srcs:
+                if k != best:
+                    for f in srcs[k]:
+                        note(f, "dup")
             fs = srcs[best]
         last_t = None
         for f in fs:                      # same source, same second twice: keep the first
             if f["t"] == last_t:
                 out["dup"] += 1
+                note(f, "dup")
                 continue
             chosen.append(f)
             last_t = f["t"]
     chosen.sort(key=lambda f: f["t"])
+    drop0 = dead_fixes(chosen)
+    if drop0:
+        out["still"] += len(drop0)
+        for i in drop0:
+            note(chosen[i], "still")
+        chosen = [f for i, f in enumerate(chosen) if i not in drop0]
     kept: list[dict] = []
     for i, f in enumerate(chosen):
         if kept and i + 1 < len(chosen):
@@ -105,13 +132,61 @@ def l1(fixes: list[dict]) -> tuple[list[dict], dict[str, int]]:
                     and dist((a["lat"], a["lon"]), (n["lat"], n["lon"])) < 0.3 * min(d1, d2))
             if fast or back:
                 out["jump"] += 1
+                note(f, "jump")
                 continue
         kept.append(f)
     drop = jitter(kept)
     if drop:
         out["jitter"] += len(drop)
+        for i in drop:
+            note(kept[i], "jitter")
         kept = [f for i, f in enumerate(kept) if i not in drop]
     return kept, dict(out)
+
+
+def dead_fixes(chosen: list[dict]) -> set[int]:
+    """Indexes of 'still' fixes: a fix that claims speed 0 while the same source's nearest fixes with a speed, both within
+    DEAD_S before and after, are moving (>= DEAD_MPS) and both more accurate (by DEAD_ACC_M or more). Real case: the main
+    phone profile's GNSS gives, between its good fixes, extra ones with speed 0, no bearing and ~18 m accuracy (good ones
+    ~5 m) that sit ~9 m off the line and jump up to 92 m in 4-5 s. On one evening the zig-zag made a walk a
+    56 km/h "walk" plus a "bike" leg, and the walk back 6.2 km/h with 42 km/h tops.
+    A real stop (lights, a crossing) keeps its fixes: there the neighbours aren't moving, or aren't clearly better."""
+    drop: set[int] = set()
+    n = len(chosen)
+    for i, f in enumerate(chosen):
+        if f.get("speed") is None or f["speed"] > 0 or f["acc"] is None:
+            continue
+        src = (f["device"], f["stream"])
+
+        def mover(rng):
+            for k in rng:
+                g = chosen[k]
+                if abs(g["t"] - f["t"]) > DEAD_S:
+                    return None
+                if (g["device"], g["stream"]) == src and g.get("speed") is not None and g["speed"] > 0:
+                    return g
+            return None
+        p, q = mover(range(i - 1, -1, -1)), mover(range(i + 1, n))
+        if (p and q and p["speed"] >= DEAD_MPS and q["speed"] >= DEAD_MPS and p["acc"] is not None and q["acc"] is not None
+                and f["acc"] >= max(p["acc"], q["acc"]) + DEAD_ACC_M):
+            drop.add(i)
+            continue
+        # a slow walk (0.5-0.8 m/s) hid the junk from the rule above. Same test as the app's own fix gate: speed 0 and
+        # at least twice as wide as the same source's fixes with a speed within 30 s (median), one of them >= 0.5 m/s.
+        if f["acc"] < DEAD_WIDE_M:
+            continue
+        nb = []
+        for k in list(range(i - 1, -1, -1)) + list(range(i + 1, n)):
+            g = chosen[k]
+            if abs(g["t"] - f["t"]) > DEAD_NB_S:
+                continue
+            if (g["device"], g["stream"]) == src and g.get("speed") and g.get("acc") is not None:
+                nb.append(g)
+        if nb and max(g["speed"] for g in nb) >= DEAD_SLOW_MPS:
+            med = sorted(g["acc"] for g in nb)[len(nb) // 2]
+            if f["acc"] >= max(med + DEAD_ACC_M, 2 * med):
+                drop.add(i)
+    return drop
 
 
 def jitter(kept: list[dict]) -> set[int]:
@@ -138,8 +213,57 @@ def jitter(kept: list[dict]) -> set[int]:
 
 # ---------------------------------------------------------------- L2 ----
 
+STAY_W_CAP_S = 1800.0   # a fix stands for the time to its neighbours, up to this (centre of a stay)
+CORE_M = 30.0           # a fix this close to a stay's centre (or within its own accuracy, up to CORE_ACC_M) is at the place
+CORE_ACC_M = 50.0
+LEAVE_MAX_S = 600       # walking in or out inside the stay radius: at most this long, at least LEAVE_MIN_FIXES fixes
+LEAVE_MIN_FIXES = 3
+LEAVE_STEP_S = 120      # fixes of one walk in or out are at most this far apart
+
+
+def _mid(pts: list[dict], a: int, b: int) -> tuple[float, float]:
+    """Where the time in pts[a..b] was spent: the median of lat and of lon, each fix weighted by the time it stands for
+    (half the time to each neighbour, capped). A plain median counted fixes, so 4 min of 5 s fixes walking away outweighed
+    3 h of sparse fixes indoors: a stay in a building on a harbour was drawn on the quay across the water from it."""
+    if b <= a:
+        return (pts[a]["lat"], pts[a]["lon"])
+    w = []
+    for k in range(a, b + 1):
+        prv = pts[k]["t"] - pts[k - 1]["t"] if k > a else 0.0
+        nxt = pts[k + 1]["t"] - pts[k]["t"] if k < b else 0.0
+        w.append(max(1.0, (min(prv, STAY_W_CAP_S) + min(nxt, STAY_W_CAP_S)) / 2))
+
+    def wmed(key: str) -> float:
+        vals = sorted(zip((pts[k][key] for k in range(a, b + 1)), w))
+        half, run = sum(w) / 2, 0.0
+        for v, x in vals:
+            run += x
+            if run >= half:
+                return v
+        return vals[-1][0]
+    return (wmed("lat"), wmed("lon"))
+
+
+def _at(f: dict, mid: tuple[float, float]) -> bool:
+    return dist((f["lat"], f["lon"]), mid) <= max(CORE_M, min(f["acc"] or 0.0, CORE_ACC_M))
+
+
+def _walked_off(pts: list[dict], a: int, b: int, mid: tuple[float, float], step: int) -> int:
+    """The walk in (step 1, from a) or out (step -1, from b) that the stay radius swallowed: a run of fixes away from
+    the place, close together in time, that ends (starts) the stay. Returns the index the stay should start (end) at."""
+    k = a if step > 0 else b
+    end = b if step > 0 else a
+    n = 0
+    while k != end and not _at(pts[k], mid) and abs(pts[k + step]["t"] - pts[k]["t"]) <= LEAVE_STEP_S:
+        k += step
+        n += 1
+    if n < LEAVE_MIN_FIXES or abs(pts[k]["t"] - pts[a if step > 0 else b]["t"]) > LEAVE_MAX_S or not _at(pts[k], mid):
+        return a if step > 0 else b
+    return k
+
+
 def _stays(pts: list[dict], c=C) -> list[list]:
-    """[first index, last index, (median lat, median lon)] for every stay."""
+    """[first index, last index, (lat, lon) where the time was spent] for every stay."""
     res, i = [], 0
     p = [(f["lat"], f["lon"]) for f in pts]
     while i < len(pts):
@@ -153,10 +277,23 @@ def _stays(pts: list[dict], c=C) -> list[list]:
                 break
         a, b = i, j                       # trim the approach/leave fixes, measured from the stay's middle
         mid = (sorted(x[0] for x in p[a:b + 1])[(b - a) // 2], sorted(x[1] for x in p[a:b + 1])[(b - a) // 2])
-        while a < b and dist(p[a], mid) > c["trim_m"]:
+        # never trimmed across a silence: the first fix after a night without any is the leaving, and the
+        # phone was there until then (trimming it turned 13 h at home into a 'gap')
+        while a < b and dist(p[a], mid) > c["trim_m"] and pts[a + 1]["t"] - pts[a]["t"] <= c["gap_min"] * 60:
             a += 1
-        while b > a and dist(p[b], mid) > c["trim_m"]:
+        while b > a and dist(p[b], mid) > c["trim_m"] and pts[b]["t"] - pts[b - 1]["t"] <= c["gap_min"] * 60:
             b -= 1
+        # and the walk in or out that stayed inside trim_m (the 4 min walking off down a quay were
+        # part of the stay, so the walk home was drawn from halfway down the quay)
+        mid = _mid(pts, a, b)
+        if b > a:
+            a2 = _walked_off(pts, a, b, mid, 1)
+            b2 = _walked_off(pts, a2, b, mid, -1)
+            mid = _mid(pts, a2, b2)
+            # a short visit stays a visit: if the walk in and out was most of it, keep its ends (the dot still
+            # goes where the time was spent)
+            if pts[b2]["t"] - pts[a2]["t"] >= c["stay_min"] * 60:
+                a, b = a2, b2
         if pts[b]["t"] - pts[a]["t"] >= c["stay_min"] * 60:
             res.append([a, b, mid])
         # a trimmed-off end long enough to be a stay itself is scanned again (otherwise a second stay ~100 m from
@@ -175,11 +312,45 @@ def _speeds(pts: list[dict]) -> list[float]:
     return v
 
 
+TOP_SPAN_S = 10.0                          # top speed = fastest held over >= 10 s
+
+
+def _clean(seg: list[dict]) -> list[dict]:
+    """A leg's fixes minus those much worse than the leg's own (acc > 15 m and > 1.5x its median): what distance
+    and top speed are measured on. 20-45 m fixes zig-zagging between 5 m ones made a 5 km/h walk 'max 56 km/h'."""
+    accs = sorted(x["acc"] for x in seg if x.get("acc") is not None)
+    if not accs:
+        return seg
+    lim = max(BAND_ACC_M, 1.5 * accs[len(accs) // 2])
+    out = [x for x in seg if x.get("acc") is None or x["acc"] <= lim]
+    return out if len(out) >= 2 else seg
+
+
+def _top_kmh(pts: list[dict], span: float = TOP_SPAN_S) -> float | None:
+    """Fastest speed held over at least `span` seconds (path length / time), so GPS noise between fixes 1-2 s apart
+    can't fake a sprint. None if no such span."""
+    best, j, d = None, 0, 0.0
+    steps = [dist((x["lat"], x["lon"]), (y["lat"], y["lon"])) for x, y in zip(pts, pts[1:])]
+    for i in range(len(pts)):
+        if j < i:
+            j, d = i, 0.0
+        while j < len(pts) - 1 and pts[j]["t"] - pts[i]["t"] < span:
+            d += steps[j]; j += 1
+        dt = pts[j]["t"] - pts[i]["t"]
+        if span <= dt <= 4 * span:          # a long silence is not a speed
+            v = d / dt * 3.6
+            best = v if best is None or v > best else best
+        if j > i:
+            d -= steps[i]
+    return best
+
+
 def _band(kmh: float) -> int:
     return 0 if kmh < c_band[0] else 1 if kmh < c_band[1] else 2
 
 
 c_band = (7.5, 35.0)                      # km/h: walk | bike | vehicle
+BAND_ACC_M = 15.0                          # fixes worse than this and 1.5x their neighbours' median skip the band speed
 
 
 def legs(seg: list[dict], c=C) -> list[tuple[int, int]]:
@@ -196,8 +367,15 @@ def legs(seg: list[dict], c=C) -> list[tuple[int, int]]:
             a -= 1
         while b < n - 1 and (seg[b + 1]["t"] - seg[k]["t"] <= 60 or b == k):
             b += 1
-        d = sum(dist((x["lat"], x["lon"]), (y["lat"], y["lon"])) for x, y in zip(seg[a:b], seg[a + 1:b + 1]))
-        band.append(_band(d / max(seg[b]["t"] - seg[a]["t"], 1) * 3.6))
+        # path length only over fixes not much worse than their neighbours: 20-45 m fixes zig-zagging between
+        # 5 m ones (GPS restarts, walking indoors) made a 5 km/h walk read as a ride
+        accs = sorted(x["acc"] for x in seg[a:b + 1] if x.get("acc") is not None)
+        lim = max(BAND_ACC_M, 1.5 * accs[len(accs) // 2]) if accs else None
+        use = [x for x in seg[a:b + 1] if lim is None or x.get("acc") is None or x["acc"] <= lim] or seg[a:b + 1]
+        if len(use) < 2:
+            use = [seg[a], seg[b]]
+        d = sum(dist((x["lat"], x["lon"]), (y["lat"], y["lon"])) for x, y in zip(use, use[1:]))
+        band.append(_band(d / max(use[-1]["t"] - use[0]["t"], 1) * 3.6))
     runs = []                             # [band, first, last]
     for k, bd in enumerate(band):
         if runs and runs[-1][0] == bd:
@@ -233,6 +411,59 @@ ACTIVITY_MODE = {"cycling": "bike", "road_biking": "bike", "mountain_biking": "b
                "hiking": "walk", "walking": "walk", "running": "walk", "trail_running": "walk"}
 
 
+ACT_DRIFT_M = 35.0        # inside an activity (hike/walk/ride): where the first third of a stop was vs the last
+ACT_DENSE_S = 60          # ... judged only on the activity's own track (no gap longer than this: not paused, not phone)
+
+
+def _still_in_activity(pts: list[dict], stays: list[list], acts) -> list[list]:
+    """Inside an activity you are out moving, and slow going stays within the stay radius for 10 min and more: on a
+    mountain scramble at 100-200 m per 10 min that made nine stops and the hike was drawn in pieces. So there a stop
+    must be still: on a dense track the median of its first third and of its last third are within ACT_DRIFT_M (real
+    stops on a watch: 0-28 m; a scramble, a steep hill, a bike climb: 40-106 m). A stop with a pause in it (the
+    summit, a cafe) or on sparse phone fixes is left as it was."""
+    if not acts:
+        return stays
+    out = []
+    for a, b, mid in stays:
+        seg = pts[a:b + 1]
+        g = activity_for(seg[0]["t"], seg[-1]["t"], acts)
+        if g and ACTIVITY_MODE.get(g["type"]) and len(seg) >= 30 and \
+                all(y["t"] - x["t"] <= ACT_DENSE_S for x, y in zip(seg, seg[1:])):
+            k = len(seg) // 3
+            if dist(_mid(seg, 0, k - 1), _mid(seg, len(seg) - k, len(seg) - 1)) >= ACT_DRIFT_M:
+                continue
+        out.append([a, b, mid])
+    return out
+
+
+NEW_SPOT_MIN_S = 20 * 60  # a stop counts as a visit at a spot not stopped at before only after this long;
+PLACE_M = 75.0            # ... a spot with PLACE_VISITS earlier stops (home, the shop, a cafe you keep going to)
+PLACE_VISITS = 2          # keeps the 10-minute rule. Shorter at a new spot: part of the trip, not a visit.
+
+
+def _pauses_on_the_way(pts: list[dict], stays: list[list], known: list[tuple[float, float, float]]
+                       ) -> tuple[list[list], list[dict]]:
+    """Which stops are visits. Standing still on the way (a crossing, a wait, outside a shop) must not become a visit
+    to whatever is nearby. At a spot never stopped at before (fewer than PLACE_VISITS earlier stops within PLACE_M,
+    pauses count) a stop needs NEW_SPOT_MIN_S to be a visit, whichever way it was left (a there-and-back stop of
+    12 min standing near home was a visit). Places you keep going to keep the 10-minute rule. The first and last stop
+    of the data are always kept. known: earlier stops (t0, lat, lon), stays and pauses, from the rows before a
+    rebuild's anchor, so a full and an incremental rebuild agree. Returns (stays kept, pauses); a pause's fixes stay
+    in the trip."""
+    seen = sorted(known)
+    kept, pauses = [], []
+    for a, b, mid in stays:
+        t0, t1 = pts[a]["t"], pts[b]["t"]
+        inner = 0 < a and b < len(pts) - 1
+        repeat = sum(1 for x in seen if x[0] < t0 and dist((x[1], x[2]), mid) <= PLACE_M)
+        seen.append((t0, mid[0], mid[1]))
+        if inner and t1 - t0 < NEW_SPOT_MIN_S and repeat < PLACE_VISITS:
+            pauses.append({"t0": t0, "t1": t1, "lat": round(mid[0], 6), "lon": round(mid[1], 6)})
+            continue
+        kept.append([a, b, mid])
+    return kept, pauses
+
+
 def activity_for(t0: float, t1: float, acts) -> dict | None:
     """The activity covering at least half of [t0, t1] (acts: [(t0, t1, type, id)] epoch s), or None."""
     span = max(t1 - t0, 1.0)
@@ -264,8 +495,7 @@ def split_silent(pts: list[dict], stays: list[list], alive: list[float], c=C, li
         for x, y in zip(starts, ends):
             if y < x or pts[y]["t"] - pts[x]["t"] < c["stay_min"] * 60:
                 continue
-            m = (sorted(f["lat"] for f in pts[x:y + 1])[(y - x) // 2], sorted(f["lon"] for f in pts[x:y + 1])[(y - x) // 2])
-            out.append([x, y, m])
+            out.append([x, y, _mid(pts, x, y)])
     return out
 
 
@@ -285,14 +515,15 @@ def slow_in_traffic(legs_: list[dict]) -> None:
             x["mode"] = "vehicle"
 
 
-def segments(pts: list[dict], beats: list[float] = (), c=C, acts=()) -> list[dict]:
+def segments(pts: list[dict], beats: list[float] = (), c=C, acts=(), known=()) -> list[dict]:
     """L1 fixes -> [{kind stay|trip|gap, t0, t1, ...}] in time order. beats: heartbeat times (epoch s).
-    acts: activities [(t0, t1, type, id)]: a leg mostly inside one takes its mode (ground truth)."""
+    acts: activities [(t0, t1, type, id)]: a leg mostly inside one takes its mode (ground truth).
+    known: stays decided before these fixes [(t0, lat, lon)] (see _pauses_on_the_way)."""
     if not pts:
         return []
     alive = sorted([f["t"] for f in pts] + list(beats))
     stays: list[list] = []
-    for a, b, mid in split_silent(pts, _stays(pts, c), alive, c):
+    for a, b, mid in _still_in_activity(pts, split_silent(pts, _stays(pts, c), alive, c), acts):
         if stays:
             d, gap = dist(stays[-1][2], mid), pts[a]["t"] - pts[stays[-1][1]]["t"]
             # a real excursion between the two (15 min out to 700 m and back would otherwise be swallowed by the
@@ -300,14 +531,18 @@ def segments(pts: list[dict], beats: list[float] = (), c=C, acts=()) -> list[dic
             away = max((dist(stays[-1][2], (f["lat"], f["lon"])) for f in pts[stays[-1][1] + 1:a]), default=0.0)
             if away <= EXCURSION_M and ((d <= c["merge_m"] and gap <= c["merge_min"] * 60) or (d <= c["stay_m"] and gap < 60)):
                 stays[-1][1] = b          # a short hop out and back, a wobble, or an indoor GPS jump (100 m in 11 s
-                continue                  # inside a building) isn't two visits
+                stays[-1][2] = _mid(pts, stays[-1][0], b)   # inside a building) isn't two visits
+                continue
         stays.append([a, b, mid])
+    stays, pauses = _pauses_on_the_way(pts, stays, list(known))
     out: list[dict] = []
 
     def leg(seg: list[dict], k: int, n: int, band: int) -> None:
-        km = sum(dist((x["lat"], x["lon"]), (y["lat"], y["lon"])) for x, y in zip(seg, seg[1:])) / 1000
+        cl = _clean(seg)                           # distance + top speed on the leg's good fixes
+        km = sum(dist((x["lat"], x["lon"]), (y["lat"], y["lon"])) for x, y in zip(cl, cl[1:])) / 1000
         hours = (seg[-1]["t"] - seg[0]["t"]) / 3600
-        sp = _speeds(seg)
+        sp = _speeds(cl)
+        top = _top_kmh(cl)
         watch = any(f["kind"] == "watch" for f in seg)
         info = {"devices": sorted({f["device"] for f in seg}), "watch": watch}
         if n > 1:
@@ -323,7 +558,7 @@ def segments(pts: list[dict], beats: list[float] = (), c=C, acts=()) -> list[dic
                 mode = ACTIVITY_MODE[g["type"]]
         out.append({"kind": "trip", "t0": seg[0]["t"], "t1": seg[-1]["t"], "km": round(km, 2),
                     "mode": mode, "kmh": round(km / hours, 1) if hours else None,
-                    "max_kmh": round(max(sp), 1) if sp else None, "n": len(seg),
+                    "max_kmh": round(top if top is not None else max(sp), 1) if (top is not None or sp) else None, "n": len(seg),
                     "lat": None, "lon": None, "info": info})
 
     def trip(i: int, j: int) -> None:
@@ -362,6 +597,10 @@ def segments(pts: list[dict], beats: list[float] = (), c=C, acts=()) -> list[dic
                              "silent_min": round(sum(y - x for x, y in silent) / 60), "silences": len(silent)}})
         last = b
     moves(last, len(pts) - 1)
+    for p in pauses:      # kept on the trip it is part of: the repeat rule's memory, and the timeline can show it
+        on = [s for s in out if s["kind"] == "trip" and s["t0"] <= p["t1"] and s["t1"] >= p["t0"]]
+        if on:
+            on[0]["info"].setdefault("pauses", []).append(p)
     if out:
         out[-1]["info"]["open"] = True   # still going when the data ends
     return out
@@ -370,7 +609,8 @@ def segments(pts: list[dict], beats: list[float] = (), c=C, acts=()) -> list[dic
 # ---------------------------------------------------------------- DB ----
 
 def load(conn, t0: datetime | None, t1: datetime | None = None) -> list[dict]:
-    q = ["SELECT f.id, extract(epoch FROM f.ts)::float8, f.lat, f.lon, f.acc, f.speed, d.slug, d.kind, f.stream, f.source "
+    q = ["SELECT f.id, extract(epoch FROM f.ts)::float8, f.lat, f.lon, f.acc, f.speed, d.slug, d.kind, f.stream, f.source, "
+         "f.extra->'app'->>'provider', f.course "
          "FROM fix f JOIN device d ON d.id = f.device_id WHERE true "
          # fixes you excluded in the app (point_flag, latest row wins) stay in raw but never reach L1
          "AND NOT EXISTS (SELECT 1 FROM excluded_fix x WHERE x.fix_id = f.id)"]
@@ -380,7 +620,7 @@ def load(conn, t0: datetime | None, t1: datetime | None = None) -> list[dict]:
     if t1 is not None:
         q.append("AND f.ts < %s"); args.append(t1)
     q.append("ORDER BY f.ts, f.id")
-    keys = ("id", "t", "lat", "lon", "acc", "speed", "device", "kind", "stream", "source")
+    keys = ("id", "t", "lat", "lon", "acc", "speed", "device", "kind", "stream", "source", "provider", "course")
     with conn.cursor() as cur:
         cur.execute(" ".join(q), args)
         return [dict(zip(keys, r)) for r in cur]
@@ -435,7 +675,16 @@ def rebuild(conn, since: datetime | None = None, dry: bool = False) -> dict:
     if anchor:
         a = anchor.timestamp()
         kept = [f for f in kept if f["t"] >= a]
-    segs = segments(kept, beats(conn, anchor), acts=activities(conn, anchor))
+    known = []
+    if anchor:            # earlier stops for the repeat rule (_pauses_on_the_way): stays and the pauses kept on trips
+        for kind, t, la, lo, info in conn.execute(
+                "SELECT kind, t0, lat, lon, info FROM layer_seg WHERE superseded_at IS NULL AND t0 < %s "
+                "AND (kind = 'stay' OR info ? 'pauses')", (anchor,)).fetchall():
+            if kind == "stay":
+                known.append((t.timestamp(), la, lo))
+            else:
+                known += [(p["t0"], p["lat"], p["lon"]) for p in (info or {}).get("pauses", [])]
+    segs = segments(kept, beats(conn, anchor), acts=activities(conn, anchor), known=known)
     active = conn.execute(
         "SELECT id, kind, t0, t1, mode, lat, lon, ver FROM layer_seg WHERE superseded_at IS NULL"
         + (" AND t0 >= %s" if anchor else ""), (anchor,) if anchor else ()).fetchall()

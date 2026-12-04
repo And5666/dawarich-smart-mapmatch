@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import assemble, dry, valhalla
+from . import assemble, dry, ground, valhalla
 from .clean import clean
 from .geo import haversine
 from .match import fit_score, match_segment
 from .modes import label, runs, summary_speed
 from .quality import between, deviations, path_km, percentile
 
-ENGINE_VERSION = "2.13.2"
+ENGINE_VERSION = "2.13.3"
 MODES = ("walk", "cycle", "drive", "train", "stay", "raw")
 MOVING = ("walk", "cycle", "drive", "train")
 NO_MAP_FRAC = 0.75   # share of sampled fixes with no map under them: the trip is abroad
@@ -160,6 +160,114 @@ def _unhook(fixes: list[dict[str, Any]], mode: str, res: dict[str, Any]
     return fixes, res, dropped
 
 
+DETOUR_MIN_S = 20         # judged between two fixes at least this far apart in time
+DETOUR_MAX_S = 120        # and at most this
+DETOUR_RATIO = 1.25       # the line between them this many times the hop between them
+DETOUR_EXTRA_M = 20.0     # plus this
+DETOUR_WALK_KMH = 8.5     # and faster than this to walk in the time
+DETOUR_PACE = 1.5         # or this many times the walk's own usual pace, whichever is more
+DETOUR_RUN = 3            # fixes left out together at most
+DETOUR_DRAWN = 1.3        # a loop is drawn when it is at most this many times the way through the fixes (assemble)
+DETOUR_KEEP_M = 15.0      # a kept fix may end up this far from the new line (or 1.5x its accuracy)
+DETOUR_MAX = 4            # fixes left out per segment at most
+DETOUR_TRIES = 24         # matches tried per segment at most
+
+
+def _undetour(fixes: list[dict[str, Any]], mode: str, res: dict[str, Any]
+              ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+    """A walk matched round a block it never went round: the line between two fixes is
+    longer than the way between them and longer than anyone could have walked in the time
+    (a walk up one street matched down the next one and back, 168 m in 80 s). Some
+    fixes in between were reflected off the buildings, so the match is tried again
+    without them: the fewest, in a run of up to three, that make the line one that could
+    have been walked. They are reported as dropped ("detour"). _unhook does this for 300 m
+    loops at any speed; this is the walking-pace one, judged by time."""
+    if mode != "walk":
+        return fixes, res, []
+    pace = assemble.usual_kmh(fixes) or 5.0
+    cap = max(DETOUR_WALK_KMH, DETOUR_PACE * pace)
+    dropped: list[dict[str, Any]] = []
+    tries = 0
+    done: set[tuple[int, int]] = set()
+
+    def worst(anchors: list[dict[str, Any] | None], fx: list[dict[str, Any]]) -> tuple[int, int, float, float] | None:
+        """(i, j, line, allowed) of the window most over, or None."""
+        best = None
+        for i in range(len(fx)):
+            for j in range(i + 2, len(fx)):
+                dt = fx[j]["timestamp"] - fx[i]["timestamp"]
+                if dt < DETOUR_MIN_S:
+                    continue
+                if dt > DETOUR_MAX_S:
+                    break
+                line = _span(anchors, i, j)
+                if line is None:
+                    continue
+                hop = haversine(fx[i]["lat"], fx[i]["lon"], fx[j]["lat"], fx[j]["lon"])
+                allowed = max(DETOUR_RATIO * hop + DETOUR_EXTRA_M, cap / 3.6 * dt)
+                if line <= allowed:
+                    continue
+                # Only a loop that would be drawn: one that follows the fixes round it. A line much
+                # longer than the way through the fixes is refused when the pieces are made (and the
+                # fixes drawn instead), so it is no reason to leave a fix out.
+                path = sum(haversine(p["lat"], p["lon"], q["lat"], q["lon"]) for p, q in zip(fx[i:j], fx[i + 1:j + 1]))
+                if line > DETOUR_DRAWN * path + DETOUR_EXTRA_M:
+                    continue
+                if best is None or line - allowed > best[2] - best[3]:
+                    best = (i, j, line, allowed)
+        return best
+
+    def near(anchors: list[dict[str, Any] | None], fx: list[dict[str, Any]], k: int) -> float:
+        a = anchors[k]
+        return a["dist"] if a else 1e9
+
+    while len(dropped) < DETOUR_MAX and tries < DETOUR_TRIES:
+        w = worst(res["anchors"], fixes)
+        if w is None:
+            break
+        i, j, line, allowed = w
+        key = (fixes[i]["timestamp"], fixes[j]["timestamp"])
+        if key in done:
+            break
+        done.add(key)
+        total = sum(1 for a in res["anchors"] if a)
+        found = None
+        for size in range(1, DETOUR_RUN + 1):
+            for x in range(i + 1, j - size + 1):
+                if tries >= DETOUR_TRIES:
+                    break
+                tries += 1
+                trial = fixes[:x] + fixes[x + size:]
+                try:
+                    new = match_segment(trial, mode)
+                except valhalla.ValhallaDown:
+                    raise
+                except Exception:  # noqa: BLE001 - no better match: keep what we have
+                    continue
+                if sum(1 for a in new["anchors"] if a) < total - size:
+                    continue
+                # The fixes kept in the window stay on the line: as close as they were, or close
+                # enough to be believed. Leaving one out must not throw the line off the rest.
+                if any(near(new["anchors"], trial, y if y < x else y - size) >
+                       max(DETOUR_KEEP_M, 1.5 * (fixes[y].get("accuracy") or 20.0), near(res["anchors"], fixes, y) + 5.0)
+                       for y in range(i, j + 1) if not x <= y < x + size):
+                    continue
+                got = _span(new["anchors"], i, j - size)
+                if got is not None and got <= allowed and (found is None or got < found[0]):
+                    found = (got, x, size, new)
+            if found:
+                break            # the fewest fixes that do it
+        if not found:
+            continue
+        _, x, size, new = found
+        for p in fixes[x:x + size]:
+            p["_drop"] = "detour"
+            dropped.append(p)
+        fixes = fixes[:x] + fixes[x + size:]
+        res = {**new, "profile": new.get("profile", res.get("profile"))}
+    return fixes, res, dropped
+
+
 def _span(anchors: list[dict[str, Any] | None], i: int, j: int) -> float | None:
     """Length of matched line from fix i to fix j, when it is one unbroken piece."""
     if i < 0 or j >= len(anchors):
@@ -232,6 +340,9 @@ def match_trip(points: list[dict[str, Any]], overrides: list[dict[str, Any]] | N
             return True
         return "route" if any(lo <= r1 and r0 <= hi for r0, r1 in route_ranges) else False
     fixes, dropped = clean(points, jitter=True)
+    if fixes and opts.get("stops"):
+        fixes, across = _reachable(fixes, opts["stops"], points[0]["timestamp"], points[-1]["timestamp"])
+        dropped = sorted(dropped + across, key=lambda p: p["timestamp"])
     if not fixes:
         return {"segments": [], "stream": [], "dropped": dropped, "quality": {},
                 "engine_version": ENGINE_VERSION}
@@ -303,6 +414,8 @@ def match_trip(points: list[dict[str, Any]], overrides: list[dict[str, Any]] | N
             if mode != "train":
                 seg_fixes, res, off = _unhook(seg_fixes, mode, res)
                 hooked.extend(off)
+                seg_fixes, res, off = _undetour(seg_fixes, mode, res)
+                hooked.extend(off)
             profile = res.get("profile")
             pieces = assemble.road_pieces(seg_fixes, mode, res, strength, keep_gap, force_gap)
         segments.append({"mode": mode, "forced": is_forced, "profile": profile,
@@ -311,6 +424,7 @@ def match_trip(points: list[dict[str, Any]], overrides: list[dict[str, Any]] | N
     segments = assemble.connect(segments, strength, keep_gap, force_gap)
     segments = assemble.merge_same_mode(segments)
     assemble.unlink(segments)
+    _to_stops(segments, opts.get("stops"))
     # Nothing drawn runs over water but on a bridge or in a tunnel: routed round it, or not drawn.
     dry.keep_off_water(segments, fixes)
     assemble.finish(segments)
@@ -330,6 +444,152 @@ def match_trip(points: list[dict[str, Any]], overrides: list[dict[str, Any]] | N
         "quality": q,
         "engine_version": ENGINE_VERSION,
     }
+
+
+STOP_LINK_MIN_M = 15.0     # the line already starts at the stop
+STOP_LINK_MAX_M = 400.0    # further than this, how the stop was left for the line to the line is not guessed
+STOP_LINK_RATIO = 2.0      # a way to the stop this many times the straight distance (+ STOP_LINK_SLACK_M) is no way:
+STOP_LINK_SLACK_M = 50.0   # (3x + 100 m drew a 16 m step as a 143 m loop round the block, seen on real data)
+
+
+REACH_WINDOW_S = 300       # only the first (last) 5 min of a trip are checked against its stop
+REACH_MPS = 3.0            # nobody leaving a stop on foot gets further along a dry way than this, + REACH_SLACK_M
+REACH_SLACK_M = 80.0
+REACH_TRIES = 15
+REACH_MIN_LEFT = 10        # set fixes aside only when this many are left to draw: a 3-fix trip keeps what it has
+REACH_RATIO = 4.0          # and the dry way is this many times the straight line + REACH_RATIO_SLACK_M, and the straight
+REACH_RATIO_SLACK_M = 100.0  # line crosses water: not round a block (a front door off the mapped paths is round a block)
+
+
+def _dry_walk(a: tuple[float, float], b: tuple[float, float]) -> list[tuple[float, float]] | None:
+    """The walking way from a to b on the map's paths, round water (as dry does), or None."""
+    avoid: list = []
+    for _ in range(dry.TRIES):
+        r = valhalla.route([{"lat": a[0], "lon": a[1]}, {"lat": b[0], "lon": b[1]}], "pedestrian", avoid=avoid or None)
+        if not r or len(r["shape"]) < 2:
+            return None
+        cand = [a, *r["shape"], b]
+        wet = dry.crossings(cand) if ground.available() else []
+        if not wet:
+            return cand
+        more = [box for lo, hi in wet for box in dry._strip(cand, lo, hi)]
+        if not more:
+            return None
+        avoid += more
+    return None
+
+
+def _length(line: list[Any]) -> float:
+    return sum(haversine(p[0], p[1], q[0], q[1]) for p, q in zip(line, line[1:]))
+
+
+def _reachable(fixes: list[dict[str, Any]], stops: dict[str, Any], t_left: float,
+               t_arrived: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Set aside the first (last) fixes of a trip that could not have been reached from the stop it leaves (reaches)
+    in the time: the dry way to them is much longer than the straight line (across water, a railway) and longer than
+    a walk could cover since leaving. Seen leaving a building on a harbour: the first fixes sat 40-55 m across the
+    water (the phone said 9-13 m); the dry way to them was 717 m, 60-90 s after leaving. They go only when a later
+    fix in the window can be reached; the line is then joined to that one (_to_stops)."""
+    gone: list[dict[str, Any]] = []
+    for end in ("start", "end"):
+        at = stops.get(end)
+        if not at or not fixes:
+            continue
+        seq = fixes if end == "start" else fixes[::-1]
+        t_stop = t_left if end == "start" else t_arrived
+        bad = 0
+        for k, p in enumerate(seq[:REACH_TRIES]):
+            dt = abs(p["timestamp"] - t_stop)
+            if dt > REACH_WINDOW_S:
+                break
+            chord = haversine(at[0], at[1], p["lat"], p["lon"])
+            if chord < 15.0:
+                break
+            way = _dry_walk((at[0], at[1]), (p["lat"], p["lon"])) if end == "start" else \
+                _dry_walk((p["lat"], p["lon"]), (at[0], at[1]))
+            if way is None:
+                break                               # no way known: nothing to judge by
+            length = _length(way)
+            across = ground.available() and bool(dry.crossings([(at[0], at[1]), (p["lat"], p["lon"])]))
+            if across and length > REACH_MPS * dt + REACH_SLACK_M and length > REACH_RATIO * chord + REACH_RATIO_SLACK_M:
+                bad = k + 1
+                continue
+            if bad and len(seq) - bad >= REACH_MIN_LEFT:
+                out = seq[bad:]
+                for q in seq[:bad]:
+                    q["_drop"] = "across"
+                    gone.append(q)
+                fixes = out if end == "start" else out[::-1]
+            break
+    return fixes, gone
+
+
+def _out_of(at: tuple[float, float], towards: tuple[float, float], step: float = 2.0) -> tuple[float, float] | None:
+    """Where the straight line from `at` towards `towards` leaves the building `at` is in (`at` itself when it is
+    outdoors); None when it never gets out before `towards`."""
+    if not ground.available() or not ground.indoors(at[0], at[1]):
+        return at
+    d = haversine(at[0], at[1], towards[0], towards[1])
+    n = max(1, int(d // step))
+    for i in range(1, n + 1):
+        q = (at[0] + (towards[0] - at[0]) * i / n, at[1] + (towards[1] - at[1]) * i / n)
+        if not ground.indoors(q[0], q[1]):
+            return q
+    return None
+
+
+def _to_stops(segments: list[dict[str, Any]], stops: dict[str, Any] | None) -> None:
+    """Join the line to the places the trip starts and ends at (options["stops"] = {"start": [lat, lon],
+    "end": [lat, lon]}, the dots of the stays either side). The line starts where the fixes start moving, often
+    out of the door and down the street, so on the map it began 30-300 m from the dot and looked cut off (a walk
+    from a building began halfway down the next street). The join is a walking route on the map's paths,
+    or a straight step when nothing is in the way, drawn like any line; nothing when neither fits."""
+    if not stops:
+        return
+    drawn = [(s, p) for s in segments for p in s["pieces"]
+             if p["kind"] != "stay" and not p.get("unlinked") and len(p["coords"]) >= 2]
+    if not drawn:
+        return
+    for end in ("start", "end"):
+        at = stops.get(end)
+        if not at:
+            continue
+        seg, piece = drawn[0] if end == "start" else drawn[-1]
+        if seg["mode"] in ("train", "flight"):
+            continue
+        c = piece["coords"][0] if end == "start" else piece["coords"][-1]
+        chord = haversine(at[0], at[1], c[0], c[1])
+        if not STOP_LINK_MIN_M <= chord <= STOP_LINK_MAX_M:
+            continue
+        # The dot is usually inside the building the stop was in: it is left the shortest way, so the join may cross
+        # that building; only what lies beyond its door (other buildings, water) is in the way. (Before 2.13.3 the
+        # dot's own roof blocked every straight step, and the router's way out of it went round the block: on
+        # real data 13 lines stopped 40-170 m short of their stop.)
+        dot, to = (at[0], at[1]), (c[0], c[1])
+        shape = None
+        way = _dry_walk(dot, to)                      # 1. a walking route from the dot itself
+        if way is not None and _length(way) <= STOP_LINK_RATIO * chord + STOP_LINK_SLACK_M:
+            shape = way
+        door = _out_of(dot, to) if shape is None else None
+        if door is not None and door != dot:          # 2. out of its building, then a walking route
+            leg = _dry_walk(door, to)
+            if leg is not None and _length(leg) <= STOP_LINK_RATIO * haversine(door[0], door[1], to[0], to[1]) + STOP_LINK_SLACK_M:
+                shape = [dot, *leg]
+        start = door if door is not None else dot     # no way out before the fix: the fix is still under its roof
+        if shape is None and not ground.blocked(start[0], start[1], to[0], to[1]) and \
+                not (ground.available() and dry.crossings([start, to])):
+            shape = [dot, to]                         # 3. a straight step (through its own building only)
+        if shape is not None and end == "end":
+            shape = shape[::-1]
+        if shape is None:
+            continue
+        km = sum(haversine(p[0], p[1], q[0], q[1]) for p, q in zip(shape, shape[1:])) / 1000.0
+        link = {"kind": "join", "link": "stop", "coords": [[la, lo, c[2], 0] for la, lo in shape], "n_in": 0,
+                "km": round(km, 4)}
+        if end == "start":
+            seg["pieces"].insert(seg["pieces"].index(piece), link)
+        else:
+            seg["pieces"].insert(seg["pieces"].index(piece) + 1, link)
 
 
 def _as_recorded(fixes: list[dict[str, Any]], dropped: list[dict[str, Any]], labels: list[str],

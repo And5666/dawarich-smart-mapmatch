@@ -3,7 +3,7 @@ geocoding, trace/geo.py), top places and records. Numbers only, no goals or targ
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from . import geo, layers, places, stats
 
@@ -47,6 +47,34 @@ def _place_days(stays: list[dict], samples: list[tuple]) -> tuple[dict, dict]:
     return cdays, ydays
 
 
+def _stays_samples(conn, t0, t1) -> tuple[list[dict], list[tuple]]:
+    """Live stays starting in [t0, t1) and one fix per local (day, hour) in it (None = open)."""
+    t0 = t0 or datetime(1990, 1, 1, tzinfo=timezone.utc)
+    t1 = t1 or datetime(2200, 1, 1, tzinfo=timezone.utc)
+    stays = [dict(zip(("t0", "t1", "lat", "lon", "name"), r)) for r in conn.execute(
+        "SELECT s.t0, s.t1, s.lat, s.lon, nm.name FROM layer_seg s LEFT JOIN LATERAL (SELECT name FROM seg_name WHERE seg_id = s.id "
+        "ORDER BY id DESC LIMIT 1) nm ON true WHERE s.superseded_at IS NULL AND s.kind = 'stay' AND s.t0 >= %s AND s.t0 < %s "
+        "ORDER BY s.t0", (t0, t1))]
+    samples = [(day, int(hr), lat, lon) for day, hr, lat, lon in conn.execute(
+        "SELECT DISTINCT ON (day, hr) day, hr, lat, lon FROM (SELECT (ts AT TIME ZONE current_setting('TimeZone'))::date AS day, "
+        "extract(hour FROM ts AT TIME ZONE current_setting('TimeZone')) AS hr, lat, lon, ts FROM fix WHERE ts >= %s AND ts < %s "
+        "AND (acc IS NULL OR acc <= %s) AND id NOT IN (SELECT fix_id FROM excluded_fix)) q ORDER BY day, hr, ts",
+        (t0, t1, layers.ACC_MAX))]
+    return stays, samples
+
+
+def visited(conn, t0, t1) -> list[dict]:
+    """Countries seen in [t0, t1) by the same rule as insights (a stay there, or fixes in 2+ hours of one day):
+    [{code, name, days, first, last}], most days first."""
+    stays, samples = _stays_samples(conn, t0, t1)
+    cdays, _ = _place_days(stays, samples)
+    out = []
+    for code, v in cdays.items():
+        ds = sorted(v["days"])
+        out.append({"code": code, "name": v["name"], "days": len(ds), "first": ds[0].isoformat(), "last": ds[-1].isoformat()})
+    return sorted(out, key=lambda c: (-c["days"], c["name"]))
+
+
 def _out(d: dict, year: int, **kw) -> dict:
     days = sorted(x for x in d["days"] if x.year == year)
     return {**kw, "days": len(days), "first": days[0].isoformat() if days else None,
@@ -72,15 +100,7 @@ def insights(conn, year: int, now_year: int) -> dict:
         m["km"] = round(m["km"], 2)
         m["by_mode"] = {a: round(b, 2) for a, b in sorted(m["by_mode"].items(), key=lambda kv: -kv[1])}
         mlist.append(m)
-    stays = [dict(zip(("t0", "t1", "lat", "lon", "name"), r)) for r in conn.execute(
-        "SELECT s.t0, s.t1, s.lat, s.lon, nm.name FROM layer_seg s LEFT JOIN LATERAL (SELECT name FROM seg_name WHERE seg_id = s.id "
-        "ORDER BY id DESC LIMIT 1) nm ON true WHERE s.superseded_at IS NULL AND s.kind = 'stay' AND s.t0 >= %s AND s.t0 < %s "
-        "ORDER BY s.t0", (t0, t1))]
-    samples = [(day, int(hr), lat, lon) for day, hr, lat, lon in conn.execute(
-        "SELECT DISTINCT ON (day, hr) day, hr, lat, lon FROM (SELECT (ts AT TIME ZONE current_setting('TimeZone'))::date AS day, "
-        "extract(hour FROM ts AT TIME ZONE current_setting('TimeZone')) AS hr, lat, lon, ts FROM fix WHERE ts >= %s AND ts < %s "
-        "AND (acc IS NULL OR acc <= %s) AND id NOT IN (SELECT fix_id FROM excluded_fix)) q ORDER BY day, hr, ts",
-        (t0, t1, layers.ACC_MAX))]
+    stays, samples = _stays_samples(conn, t0, t1)
     cdays, ydays = _place_days(stays, samples)
     # each day's countries (most-visited country first), so the calendar can colour by country
     rank = {k: -len(v["days"]) for k, v in cdays.items()}

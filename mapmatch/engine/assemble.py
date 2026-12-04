@@ -5,7 +5,8 @@ import math
 from typing import Any
 
 from . import ground, valhalla
-from .fill import END_SNAP_M, PROFILE, RAIL_FILL_MIN_M, TRAIL_DEV_M, TRAIL_MODES, TYPICAL_KMH, VMAX_KMH, fill, max_deviation
+from .fill import END_SNAP_M, PROFILE, RAIL_FILL_MIN_M, TRAIL_DEV_M, TRAIL_MODES, TYPICAL_KMH, VMAX_KMH, _open_step, fill, max_deviation
+from .fill import _near_line as _near
 from .geo import dist_point_segment, haversine, point_at, project_arc, subline
 from .stays import centroid, find_stays
 from .valhalla import unreported
@@ -260,6 +261,33 @@ def paused(line: list[dict[str, Any]]) -> list[tuple[float, float]]:
     return out
 
 
+def _unblocked(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any]) -> list[dict[str, Any]]:
+    """The fixes between a and b without the ones whose steps go through water or a
+    building: at each such step, the end of it whose going clears more steps (the less
+    accurate on a tie). a and b stay. May leave nothing."""
+    def bad(p: dict[str, Any], q: dict[str, Any]) -> bool:
+        return haversine(p["lat"], p["lon"], q["lat"], q["lon"]) >= BLOCK_MIN_M and \
+            bool(ground.blocked(p["lat"], p["lon"], q["lat"], q["lon"]))
+
+    pts = [a, *mids, b]
+    while len(pts) > 2:
+        k = next((k for k in range(len(pts) - 1) if bad(pts[k], pts[k + 1])), None)
+        if k is None:
+            break
+        best = None
+        for x in (k, k + 1):
+            if 0 < x < len(pts) - 1:
+                trial = pts[:x] + pts[x + 1:]
+                nb = sum(1 for p, q in zip(trial, trial[1:]) if bad(p, q))
+                key = (nb, -(pts[x].get("accuracy") or 99.0))
+                if best is None or key < best[0]:
+                    best = (key, x)
+        if best is None:
+            break
+        del pts[best[1]]
+    return pts[1:-1]
+
+
 def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode: str,
             strength: str, n_in: int, vmax: float | None = None,
             keep: Any = None, force: Any = None, pace: float | None = None, direct: bool = False,
@@ -305,9 +333,20 @@ def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mo
                 scatter = True
             if through or zigzag:
                 # Still a zigzag: scatter round a walk the map could not follow, not a walk
-                # off the paths (that is as long as it is far). The fixes are no guide,
-                # so the way there is the path a walker had time for, or failing that
-                # the plain line between the two good positions either side.
+                # off the paths (that is as long as it is far). The way there is the path a
+                # walker had time for, when it passes where the fixes were. Failing that,
+                # the fixes that are no zigzag and cross no wall: one step through a corner
+                # of a building is one fix too many, not seven (seen on a walk: seven
+                # fixes at 5-12 m heading steadily along the quay were thrown away for a
+                # straight line through the buildings). Only with nothing left is the line
+                # straight.
+                kept = _unblocked(a, sure, b) if slow and through else sure
+                if zigzag and kept:
+                    kept = calm(a, kept, b, pace)
+                    kline = [a, *kept, b]
+                    if length_m([(p["lat"], p["lon"]) for p in kline]) > TORTUOUS * chord + 30.0 and \
+                            not ambling:
+                        kept = []
                 sure = []
                 dt = b["timestamp"] - a["timestamp"]
                 r = valhalla.route([a, b], PROFILE[mode]) if mode in PROFILE and not direct else None
@@ -315,8 +354,24 @@ def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mo
                     rl = length_m(r["shape"])
                     near = haversine(a["lat"], a["lon"], *r["shape"][0]) <= END_SNAP_M and \
                         haversine(b["lat"], b["lon"], *r["shape"][-1]) <= END_SNAP_M
-                    if near and rl <= max(1.3 * chord + 30.0, CALM_OVER * pace / 3.6 * dt) and rl <= 3.0 * chord + 100.0:
-                        shape = [(a["lat"], a["lon"]), *r["shape"], (b["lat"], b["lon"])]
+                    rshape = [(a["lat"], a["lon"]), *r["shape"], (b["lat"], b["lon"])]
+                    # The route must go the way the trusted fixes went, not round another block.
+                    past = not kept or max(_near(p, rshape) for p in kept) <= \
+                        TRAIL_DEV_M + max(min(p.get("accuracy") or 15.0, 30.0) for p in kept)
+                    if near and past and rl <= max(1.3 * chord + 30.0, CALM_OVER * pace / 3.6 * dt) \
+                            and rl <= 3.0 * chord + 100.0:
+                        shape = rshape
+                if not shape:
+                    sure = kept
+        if not shape and not sure and not forced and mode in TRAIL_MODES and mode in PROFILE and ground.available():
+            # Nothing left of the fixes between: before a straight line, open ground (a square, a quay yard,
+            # round a fountain pool) the router has no way across, as fill does when there are no fixes between.
+            r = valhalla.route([a, b], PROFILE[mode])
+            hop = haversine(a["lat"], a["lon"], b["lat"], b["lon"])
+            step = _open_step((a["lat"], a["lon"]), (b["lat"], b["lon"]),
+                              [r["shape"]] if r and len(r["shape"]) >= 2 else [], hop)
+            if step is not None:
+                shape = step
         if shape:
             pc = _piece("filled", timed(shape, a["timestamp"], b["timestamp"]), n_in)
         else:

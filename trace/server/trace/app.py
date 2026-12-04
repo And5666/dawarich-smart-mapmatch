@@ -22,7 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import appapi, auth, config, db, explore, jobs, layers, match, naming, parse, stats, tiles, webapi
+from . import appapi, auth, cache, config, db, explore, insights as ins, layers, match, matcher, naming, parse, stats, tiles, webapi
 from .config import TZ, TZ_NAME
 from .events import event
 
@@ -43,6 +43,7 @@ async def _http_error(request: Request, exc: HTTPException):
 app.include_router(auth.router)
 app.include_router(appapi.router)
 app.include_router(webapi.router)
+app.include_router(matcher.router)
 _stats = Counter()
 _stats_lock = threading.Lock()
 _bg = {"last_run": None, "last_ok": None, "last_error": None, "last": None}
@@ -57,6 +58,9 @@ def _bump(**kw: int) -> None:
 def _startup() -> None:
     with db.pool().connection() as conn:
         db.migrate(conn)
+    cache.clear()
+    if os.environ.get("TRACE_WARM", "1") == "1":
+        threading.Thread(target=_warm, daemon=True, name="trace-warm").start()
     if os.environ.get("TRACE_BACKGROUND", "on").lower() not in ("off", "0", "false", "no"):
         threading.Thread(target=_background, daemon=True, name="trace-bg").start()
     event("start", tz=TZ_NAME, matching=bool(config.VALHALLA_URL), photon=bool(config.PHOTON_URL))
@@ -71,53 +75,37 @@ def process(conn) -> dict:
     return out
 
 
-def rematch_all(conn, spans: list | None = None) -> dict:
-    """Every journey (or just those in spans), with the saved match settings and each journey's own edits
-    (the Match page's big button, and one journey's 'Match again')."""
-    out = {"match": match.run(conn, "all", progress=jobs.progress, spans=spans)}
-    out["lines_added"] = tiles.sync(conn)
-    return out
+def _warm() -> None:
+    """Work out the slow results once after start (Insights for every year, all-time heat and countries)."""
+    try:
+        now_year = datetime.now(TZ).year
+        with db.pool().connection() as conn:
+            for y in ins.years(conn, now_year):
+                cache.get(conn, ("insights", y), lambda c, y=y: ins.insights(c, y, now_year))
+            cache.get(conn, ("heat",), lambda c: explore.heat(c, None, None))
+            cache.get(conn, ("countries",), lambda c: ins.visited(c, None, None))
+            cache.get(conn, ("explored",), explore.explored)
+    except Exception:
+        log.exception("warm-up failed")
 
 
 def _background() -> None:
-    time.sleep(2)
+    time.sleep(5)
     while True:
-        jobs.clear()
-        rem = jobs.status()
         _bg["last_run"] = datetime.now(timezone.utc)
         try:
-            if rem.get("running"):
-                if rem.get("scope") == "dirty":          # the normal pass: new fixes and edits only
-                    with db.pool().connection() as conn:
-                        res = process(conn)
-                    jobs.finish(res["match"])
-                    _bg["last_ok"], _bg["last_error"], _bg["last"] = _bg["last_run"], None, res
-                    event("rematch", ok=bool(res["match"].get("failed") == 0), scope="dirty",
-                          **res["match"], lines_added=res["lines_added"])
-                else:
-                    spans = [tuple(rem["span"])] if rem.get("scope") == "journey" and rem.get("span") else None
-                    with db.pool().connection() as conn:
-                        res = rematch_all(conn, spans)
-                    jobs.finish(res["match"])
-                    _bg["last_ok"], _bg["last_error"], _bg["last"] = _bg["last_run"], None, res
-                    event("rematch", ok=bool(res["match"].get("failed") == 0), scope=rem.get("scope"),
-                          **res["match"], lines_added=res["lines_added"])
-            else:
-                with db.pool().connection() as conn:
-                    res = process(conn)
-                _bg["last_ok"], _bg["last_error"], _bg["last"] = _bg["last_run"], None, res
-                m = res.get("match") or {}
-                if (res.get("layers") or {}).get("added") or m.get("matched") or m.get("failed"):
-                    event("process", **{k: v for k, v in res.items() if k != "layers"})
+            with db.pool().connection() as conn:
+                res = process(conn)
+            _bg["last_ok"], _bg["last_error"], _bg["last"] = _bg["last_run"], None, res
+            m = res.get("match") or {}
+            if (res.get("layers") or {}).get("added") or m.get("matched") or m.get("failed"):
+                event("process", **{k: v for k, v in res.items() if k != "layers"})
+            cache.refresh_stale()       # slow results whose data changed: worked out again before anyone asks
         except Exception as e:  # keep the loop alive, but say so
             log.exception("background")
             _bg["last_error"] = "%s: %s" % (type(e).__name__, str(e)[:300])
-            if jobs.status().get("running"):
-                jobs.finish(None, _bg["last_error"])
             event("error", where="background", error=_bg["last_error"])
-        if jobs.awake():          # a wake during the run: go again now, then it can wait
-            continue
-        jobs.wait(config.BACKGROUND_MIN * 60)
+        time.sleep(config.BACKGROUND_MIN * 60)
 
 
 @app.get("/healthz")
@@ -288,7 +276,16 @@ def api_heat(start: date | None = None, end: date | None = None):
     if start and end and end < start:
         raise HTTPException(400, "end before start")
     with db.pool().connection() as conn:
+        if start is None and end is None:
+            return _json(cache.get(conn, ("heat",), lambda c: explore.heat(c, None, None)))
         return _json(explore.heat(conn, start, end))
+
+
+@app.get("/api/heat/explored")
+def api_explored():
+    """Fog of war: every ~50 m cell ever visited (fixes + drawn route lines), all time."""
+    with db.pool().connection() as conn:
+        return _json(cache.get(conn, ("explored",), explore.explored))
 
 
 @app.get("/api/tiles/{z}/{x}/{y}.pbf")

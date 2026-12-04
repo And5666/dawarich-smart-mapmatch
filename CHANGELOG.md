@@ -1,5 +1,55 @@
 # Changes
 
+## 2.13.3
+
+Walks drawn where the GPS says they went, lines that reach the places they start and end at, and open ground crossed
+instead of gone round. Every rule below was checked on a real history (every journey re-matched on a copy, before and
+after); the tests are synthetic.
+
+- **Heading check (`clean._sideways`).** A phone's speed and heading come from Doppler and are not thrown by
+  reflections the way its position is. Between two good fixes 12-75 s either side, the way walked is reckoned from
+  speed x heading (the closure error spread over the time); a fix more than max(15 m, 2x accuracy) to the side of
+  that, at right angles to its own heading, is left out (`_drop: "course"`). Walking pace only (2.5 m/s and under,
+  steps 22 s and under): on rides a watch's own track put the fixes it would have dropped within 3-7 m of the watch.
+  Needs a heading on the fix (`course`); without one nothing changes.
+- **Detour check (`api._undetour`, walks).** After matching, a stretch of 20-120 s whose line is longer than the walk
+  could cover (1.5x the usual pace, 8.5 km/h at least) and more than 1.25x the straight hop + 20 m is matched again
+  with 1-3 of its fixes left out; the fewest that give a line that fits go (`_drop: "detour"`). Only loops that
+  would be drawn; the fixes kept must stay as close to the new line as before.
+- **Arriving is not "inside" (`clean._settle`).** Fixes up to the last 3 moving fixes that walk the way they point
+  are kept; only what comes after is the stop. A fix whose own heading agrees with the step it made, at 0.5 m/s or
+  more, counts as walking even when the phone's speed reads low (`clean._last_moving`).
+- **One step through a building (`assemble._filled`).** A blocked step drops the fix that causes it, not the whole
+  stretch; failing that, the fixes are drawn as recorded instead of a straight line.
+- **A stop where the walk turns back stays a stop (`modes._turns_back`).** When the walk leaves a pause back the way
+  it came, the map has no U-turn there and the line went round the block; now it is kept as a stop.
+- **Stops (`options["stops"]`, `api._to_stops`).** The caller can give the dots of the stays a trip leaves and reaches
+  (`{"start": [lat, lon], "end": [lat, lon]}`). When the line starts or ends 15-400 m from one, it is joined to it by
+  a walking route (at most 2x the straight distance + 50 m, round water as the dry pass does), else a straight step
+  when nothing is in the way, else nothing. Kind "join", `link: "stop"`. The dot's own building does not block the
+  way out of it (`api._out_of`). Not for trains or flights.
+- **Fixes that could not have been reached from the stop (`api._reachable`, `_drop: "across"`).** In the first (last)
+  5 min of a trip, a fix whose straight line from the stop crosses water, and whose dry way is more than a walk could
+  cover since leaving and more than 4x the straight line + 100 m, is set aside, but only when a later fix can be
+  reached and 10 are left to draw.
+- **Fixes on water by a quay are moved onto it (`clean._afloat`).** A fix the basemap puts on water within 30 m of dry
+  ground is moved to the nearest dry point on the walk's side (`_shore` keeps where it was); only fixes further out
+  are dropped.
+- **Round water on the recorded fixes (`dry._walkable`).** When no mapped way gets round water (a plaza with a
+  fountain pool) and the recorded fixes go round it on dry ground, through no building, the line is those fixes
+  (`water: "recorded"`), not a straight line over the water left unconnected.
+- **Open ground is crossed (`fill._open_step`).** Squares, plazas and quay yards have no mapped way across, so every
+  route went round them. For a hop up to 300 m: the router's way with one straight step across open ground cutting
+  out its loop, or the straight hop (up to 150 m); never through a building or over water; a straight metre costs
+  1.5 mapped ones. On the real history: straight pieces 42 -> 4, breaks 148 -> 130, none worse.
+- Tests: 15 new, synthetic.
+
+Trace in this release: the **Map matcher** page (replaces the Match page), stop and visit rules (a short stop on the
+way is part of the trip; a new spot needs 20 min to be a visit; inside an activity only a still stop is a stay; a
+stay's dot is where the time was spent), GPS-restart junk left out of the track, leg distance and top speed on good
+fixes, phone-only journeys matched, and the Notes, Hexagons, Fog of war and Scratch map layers on the map; slow
+results (Insights, all-time heat and countries) are kept per data version.
+
 ## 2.13.2
 
 Nothing the engine draws runs over water, except on a bridge or through a tunnel. OpenStreetMap maps floating

@@ -89,7 +89,7 @@ export class ExtraLayers {
     return { type: 'FeatureCollection', features: list.filter(p => isFinite(p.lat) && isFinite(p.lon)).map(p => ({ type: 'Feature',
       geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
       properties: { id: ExtraLayers.key(p), key: ExtraLayers.key(p), featureKind: 'center', name: p.name ? p.name.charAt(0).toUpperCase() + p.name.slice(1) : '',
-        color: c[p.type] || c.place, visits: p.visits || 1, type: p.type, sel: ExtraLayers.key(p) === this.places.sel } })) };
+        color: c[p.type] || c.place, visits: p.visits || 1, minutes: p.minutes || 0, type: p.type, sel: ExtraLayers.key(p) === this.places.sel } })) };
   }
   stylePlaces(c) {
     const m = this.map; if (!m.getLayer('places')) return;
@@ -98,12 +98,12 @@ export class ExtraLayers {
     m.setPaintProperty('places', 'circle-stroke-width', ['case', ['==', ['get', 'sel'], true], 4, 2]);
     m.setPaintProperty('places', 'circle-opacity', .9);
   }
-  /* names: always the selected one and home; the most visited when zoomed out; more as you zoom in */
+  /* names: every place has one. Which are shown is the declutter's job (trace.js: the selected place first, then the
+     most time spent there): it shows a name wherever there is room and hides only one that would cover another or run
+     off the map. (A visit-count
+     threshold per zoom, 10+ visits below z14.5, left 37 of 38 dots in town unnamed with room to spare.) */
   labelShown(f) {
-    const p = f.properties, z = this.map.getZoom();
-    if (p.sel) return true;
-    if (p.type === 'home') return z >= 11;
-    return z >= 16 ? true : z >= 14.5 ? p.visits >= 3 : z >= 13 ? p.visits >= 10 : p.visits >= 40;
+    return true;
   }
   setPlaces(list, sel = this.places.sel) {
     this.places.sel = sel; this.places.list = list; this.places.fc = this.placesFC(list);

@@ -1031,9 +1031,14 @@ def test_fixes_on_water_go_unless_they_travel(monkeypatch):
     monkeypatch.setattr(ground, "available", lambda: True)
     monkeypatch.setattr(ground, "wet", water)
     monkeypatch.setattr(ground, "indoors", lambda lat, lon: False)
-    walk = [at(40 * k, 45 if k in (6, 7) else 0, k) for k in range(14)]          # two fixes out in the harbour
+    walk = [at(40 * k, 90 if k in (6, 7) else 0, k) for k in range(14)]          # two fixes 60 m out in the harbour
     kept, dropped = cl._afloat(walk)
     assert [p["_drop"] for p in dropped] == ["water", "water"] and len(kept) == 12
+    quay = [at(40 * k, 36 if k in (6, 7) else 25, k) for k in range(14)]         # a quayside walk, two fixes 6 m out
+    kept, dropped = cl._afloat(quay)
+    assert not dropped and len(kept) == 14                                       # 2.13.3: moved onto the quay, kept
+    assert all(not water(p["lat"], p["lon"]) for p in kept) and all("_shore" in kept[k] for k in (6, 7))
+    assert all(abs(p["lat"] - LAT0) * 110540.0 <= 31 for p in kept)
     ferry = [at(40 * k, 60, k) for k in range(14)]                               # 520 m across open water: a boat
     kept, dropped = cl._afloat(ferry)
     assert not dropped
@@ -1573,3 +1578,272 @@ def test_only_the_stretch_over_water_goes(monkeypatch):
     monkeypatch.setattr(dry.ground, "blocked", lambda *a: "")
     assert dry.keep_off_water([seg], []) == 1
     assert [p["kind"] for p in seg["pieces"]] == ["join"] and seg["pieces"][0]["water"] == "joined"
+
+
+# ---------------------------------------------------------------- walks (2.13.3)
+def _heading_walk(legs, dt=10, v=1.3, acc=8.0, t0=T0, start=(LAT0, LON0)):
+    """Fixes along `legs` = [(bearing_deg, seconds), ...] at v m/s, every dt s, each with the phone's heading."""
+    lat, lon = start
+    out, t = [], t0
+    for brg, secs in legs:
+        for _ in range(int(secs // dt)):
+            out.append({"lat": lat, "lon": lon, "timestamp": t, "accuracy": acc, "velocity": v, "course": brg,
+                        "altitude": None, "tracker_id": "t"})
+            lat, lon = offset(lat, lon, v * dt * math.sin(math.radians(brg)), v * dt * math.cos(math.radians(brg)))
+            t += dt
+    out.append({"lat": lat, "lon": lon, "timestamp": t, "accuracy": acc, "velocity": v, "course": legs[-1][0],
+                "altitude": None, "tracker_id": "t"})
+    return out
+
+
+def test_fixes_reflected_off_buildings_are_dropped_by_their_own_heading():
+    """Two fixes at 8-9 m accuracy sat 28 m off the street (on the next street over) while the phone headed up
+    the street; the walk was matched round the block. The heading says where the walk went."""
+    from mapmatch.engine.clean import _sideways
+    pts = _heading_walk([(350, 120)])
+    for k in (6, 7):                                   # two in a row pushed 28 m to the east
+        pts[k]["lat"], pts[k]["lon"] = offset(pts[k]["lat"], pts[k]["lon"], 28.0, 0.0)
+    kept, gone = _sideways([dict(p) for p in pts])
+    assert sorted(p["timestamp"] for p in gone) == [pts[6]["timestamp"], pts[7]["timestamp"]]
+    assert all(p["_drop"] == "course" for p in gone)
+    # the same through clean(): matching sees the street, not the next one over
+    kept, dropped = clean(pts, jitter=True)
+    assert {p["timestamp"] for p in dropped if p["_drop"] == "course"} == {pts[6]["timestamp"], pts[7]["timestamp"]}
+
+
+def test_a_real_corner_and_a_curve_keep_every_fix():
+    from mapmatch.engine.clean import _sideways
+    corner = _heading_walk([(0, 60), (90, 60)])                       # north, then east round a corner
+    curve = _heading_walk([(b, 10) for b in range(0, 180, 15)])      # a half circle of about 40 m radius
+    zigzag = _heading_walk([(45, 30), (315, 30), (45, 30), (315, 30)])
+    for pts in (corner, curve, zigzag):
+        kept, gone = _sideways([dict(p) for p in pts])
+        assert not gone
+
+
+def test_heading_check_leaves_rides_sparse_logs_and_phones_without_a_heading_alone():
+    """On a bike the reckoning's own error is 15-20 m (checked against a watch's track: every fix it took out was
+    within 3-7 m of the watch). A logger's 30 s steps miss the zigzag over a crossing."""
+    from mapmatch.engine.clean import _sideways
+    ride = _heading_walk([(350, 120)], v=5.0)
+    sparse = _heading_walk([(350, 300)], dt=30)
+    blind = _heading_walk([(350, 120)])
+    for p in blind:
+        p["course"] = None
+    for pts in (ride, sparse, blind):
+        k = len(pts) // 2
+        pts[k]["lat"], pts[k]["lon"] = offset(pts[k]["lat"], pts[k]["lon"], 30.0, 0.0)
+        kept, gone = _sideways([dict(p) for p in pts])
+        assert not gone
+
+
+def test_a_steady_walk_in_is_not_taken_for_arriving(monkeypatch):
+    """The last 90 s of a walk to a building (25 fixes at 2-5 m, 1.2 m/s, up the street, across and back down the
+    quay) were dropped as 'inside', because the first of them was under a roof. Only what comes after the walking
+    stops is the stop."""
+    from mapmatch.engine import clean as C, ground
+    walk = _heading_walk([(0, 200), (270, 40), (180, 40)], dt=5, v=1.2, acc=4.0)   # up, across, back down: a hook
+    end = walk[-1]
+    inside = [dict(end, timestamp=end["timestamp"] + 20 * (k + 1), velocity=0.1, course=None, accuracy=25.0,
+                   lat=offset(end["lat"], end["lon"], (-1) ** k * 12.0, 6.0)[0],
+                   lon=offset(end["lat"], end["lon"], (-1) ** k * 12.0, 6.0)[1]) for k in range(6)]
+    pts = walk + inside
+    first_hook = walk[-17]                                   # the turn across: everything after is within 60 m
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(ground, "indoors", lambda lat, lon: lat >= first_hook["lat"] - 1e-6)
+    kept, gone = C._settle([dict(p) for p in pts])
+    kept_ts = {p["timestamp"] for p in kept}
+    assert all(p["timestamp"] in kept_ts for p in walk), "every walking fix stays"
+    assert {p["timestamp"] for p in gone} <= {p["timestamp"] for p in inside}
+    # and with no speed (an old log) the rule is as it was: the stop starts at the door
+    old = [dict(p, velocity=None, course=None) for p in pts]
+    kept, gone = C._settle(old)
+    assert any(p["timestamp"] in {q["timestamp"] for q in walk} for p in gone)
+
+
+def test_one_step_through_a_building_does_not_throw_the_walk_away(monkeypatch):
+    """Seven fixes at 5-12 m heading along a quay; the map had no path there, one step between two of them clipped
+    a building, and all seven were set aside for a straight line through the buildings. Now only the fix that
+    makes the step goes, and the rest are the line."""
+    from mapmatch.engine import assemble, ground
+    pts = _heading_walk([(60, 120)], dt=10, v=1.4)
+    a, b, mids = pts[0], pts[-1], pts[1:-1]
+    bad = mids[4]
+    bad["lat"], bad["lon"] = offset(bad["lat"], bad["lon"], 0.0, -35.0)      # one fix 35 m off, into a building
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(ground, "wet", lambda lat, lon: False)
+    monkeypatch.setattr(ground, "blocked", lambda la0, lo0, la1, lo1: "buildings"
+                        if (la0, lo0) == (bad["lat"], bad["lon"]) or (la1, lo1) == (bad["lat"], bad["lon"]) else "")
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: None)
+    monkeypatch.setattr(assemble, "fill", lambda *a, **k: {"kind": "raw", "why": ["off_trail"]})
+    pc = assemble._filled(a, mids, b, "walk", "fill", len(mids) + 1, pace=5.0)
+    assert pc["kind"] == "raw"
+    ts = [c[2] for c in pc["coords"]]
+    assert bad["timestamp"] not in ts and len(ts) == len(pts) - 1
+    # with every step blocked there is nothing to keep: then, and only then, the line is straight
+    monkeypatch.setattr(ground, "blocked", lambda *a: "buildings")
+    assert assemble._filled(a, mids, b, "walk", "fill", len(mids) + 1, pace=5.0)["kind"] == "straight"
+
+
+# ---------------------------------------------------------------- lines reach their stops (2.13.3)
+
+def _line_from(east0):
+    pts = [offset(LAT0, LON0, east0 + 12 * k, 0) for k in range(12)]
+    return [{"mode": "walk", "pieces": [{"kind": "matched", "coords": [[la, lo, T0 + 10 * k, 1] for k, (la, lo) in enumerate(pts)],
+                                         "n_in": 12, "km": 0.132}]}]
+
+
+def test_the_line_is_joined_to_the_stop_it_leaves(monkeypatch):
+    """The fixes start moving 60 m from the stop's dot: the line is joined to the dot by a walking route (or a straight
+    step when nothing is in the way), drawn like any other line; never further than STOP_LINK_MAX_M."""
+    from mapmatch.engine import api, ground
+    monkeypatch.setattr(ground, "available", lambda: False)
+    monkeypatch.setattr(ground, "blocked", lambda *a: "")
+    asked = []
+
+    def route(locs, profile="auto", **k):
+        asked.append(profile)
+        return {"shape": [(locs[0]["lat"], locs[0]["lon"]), (locs[1]["lat"], locs[1]["lon"])], "length_m": 60.0, "time_s": 50.0}
+    monkeypatch.setattr(valhalla, "route", route)
+    segs = _line_from(60)
+    first = segs[0]["pieces"][0]["coords"][0]
+    api._to_stops(segs, {"start": [LAT0, LON0]})
+    piece = segs[0]["pieces"][0]
+    assert piece.get("link") == "stop" and piece["kind"] == "join" and asked == ["pedestrian"]
+    assert abs(piece["coords"][0][0] - LAT0) < 1e-9 and abs(piece["coords"][0][1] - LON0) < 1e-9
+    assert piece["coords"][-1][:2] == first[:2] and 0.055 < piece["km"] < 0.065
+    end = _line_from(60)
+    last = end[0]["pieces"][0]["coords"][-1]
+    stop = offset(LAT0, LON0, 60 + 12 * 11 + 40, 0)
+    api._to_stops(end, {"end": list(stop)})
+    assert end[0]["pieces"][-1].get("link") == "stop" and end[0]["pieces"][-1]["coords"][0][:2] == last[:2]
+    near = _line_from(8)
+    api._to_stops(near, {"start": [LAT0, LON0]})
+    assert len(near[0]["pieces"]) == 1, "already at the stop"
+    far = _line_from(600)
+    api._to_stops(far, {"start": [LAT0, LON0]})
+    assert len(far[0]["pieces"]) == 1, "a 600 m gap is not guessed"
+    monkeypatch.setattr(valhalla, "route", lambda *a, **k: None)
+    monkeypatch.setattr(ground, "blocked", lambda *a: "buildings")
+    walled = _line_from(60)
+    api._to_stops(walled, {"start": [LAT0, LON0]})
+    assert len(walled[0]["pieces"]) == 1, "no way and a wall: nothing drawn"
+    train = _line_from(60)
+    train[0]["mode"] = "train"
+    api._to_stops(train, {"start": [LAT0, LON0]})
+    assert len(train[0]["pieces"]) == 1
+
+
+def test_a_walk_with_a_steady_heading_is_walking_even_when_the_phone_says_it_is_slow():
+    """The phone's speed can sit at 0.2-0.9 m/s on a real walk; its heading agreeing with each step at walking pace
+    is enough. Fixes that jump about with no heading are not a walk."""
+    from mapmatch.engine import clean as C
+    walk = [{"lat": offset(LAT0, LON0, 0, 8 * k)[0], "lon": offset(LAT0, LON0, 0, 8 * k)[1], "timestamp": T0 + 10 * k,
+             "accuracy": 10.0, "velocity": 0.3, "course": 2.0} for k in range(5)]
+    assert C._last_moving(walk) >= 2
+    scatter = [dict(p, course=None, velocity=0.0) for p in walk]
+    assert C._last_moving(scatter) == -1
+    wrong_way = [dict(p, course=180.0) for p in walk]
+    assert C._last_moving(wrong_way) == -1
+
+
+def _from_stop(line, stop):
+    return abs(line[0][0] - stop[0]) < 1e-9 and abs(line[0][1] - stop[1]) < 1e-9
+
+
+def test_fixes_across_water_from_the_stop_are_set_aside_only_when_a_later_one_can_be_reached(monkeypatch):
+    from mapmatch.engine import api, dry, ground
+    stop = (LAT0, LON0)
+    far_side = [{"lat": offset(LAT0, LON0, 50, 10 * k)[0], "lon": offset(LAT0, LON0, 50, 10 * k)[1],
+                 "timestamp": T0 + 30 + 10 * k} for k in range(3)]
+    reachable = [{"lat": offset(LAT0, LON0, 0, 60 + 10 * k)[0], "lon": offset(LAT0, LON0, 0, 60 + 10 * k)[1],
+                  "timestamp": T0 + 90 + 10 * k} for k in range(12)]
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(dry, "crossings", lambda line: [(10.0, 40.0)] if len(line) == 2 and
+                        _from_stop(line, stop) and line[1][1] > LON0 + 0.0005 else [])
+    monkeypatch.setattr(api, "_dry_walk", lambda a, b: [a, (a[0] + 0.006, a[1]), b] if b[1] > LON0 + 0.0005 or a[1] > LON0 + 0.0005
+                        else [a, b])
+    kept, gone = api._reachable([dict(p) for p in far_side + reachable], {"start": list(stop)}, T0, T0 + 200)
+    assert [p["timestamp"] for p in gone] == [p["timestamp"] for p in far_side]
+    assert all(p["_drop"] == "across" for p in gone)
+    only_far = api._reachable([dict(p) for p in far_side], {"start": list(stop)}, T0, T0 + 60)
+    assert only_far[1] == [], "nothing set aside when no later fix can be reached"
+    # a front door round the block (no water between): kept
+    monkeypatch.setattr(dry, "crossings", lambda line: [])
+    kept2, gone2 = api._reachable([dict(p) for p in far_side + reachable], {"start": list(stop)}, T0, T0 + 200)
+    assert gone2 == []
+
+
+def test_a_stop_inside_a_building_is_joined_out_of_its_door(monkeypatch):
+    """The stop's dot is inside the building. Its own roof must not block the join: before 2.13.3 it did, and the
+    router's way out went round the block (too long), so lines stopped 40-170 m short of their stop."""
+    from mapmatch.engine import api, ground
+    from mapmatch.engine.geo import haversine
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(ground, "indoors", lambda lat, lon: haversine(lat, lon, LAT0, LON0) < 10.0)   # a 10 m building
+    monkeypatch.setattr(ground, "wet", lambda lat, lon: False)
+    monkeypatch.setattr(api.dry, "crossings", lambda line: [])
+    # anything starting inside the building is 'blocked' by it; from its door the way is clear
+    monkeypatch.setattr(ground, "blocked", lambda la0, lo0, la1, lo1: "buildings" if ground.indoors(la0, lo0) else "")
+    # the router only knows the street behind: round the block
+    monkeypatch.setattr(api, "_dry_walk", lambda a, b: [a, (a[0] + 0.002, a[1]), (b[0] + 0.002, b[1]), b])
+    segs = _line_from(50)
+    first = segs[0]["pieces"][0]["coords"][0]
+    api._to_stops(segs, {"start": [LAT0, LON0]})
+    link = segs[0]["pieces"][0]
+    assert link.get("link") == "stop", "joined"
+    assert link["coords"][0][:2] == [LAT0, LON0] and link["coords"][-1][:2] == first[:2]
+    assert link["km"] < 0.06, "straight out of the door, not round the block"
+
+
+def test_a_short_trip_keeps_its_few_fixes_even_across_water(monkeypatch):
+    """A 3-fix trip: setting one aside left nothing worth drawing. Only set fixes aside when 10 are left."""
+    from mapmatch.engine import api, dry, ground
+    fx = [{"lat": offset(LAT0, LON0, 50, 10 * k)[0], "lon": offset(LAT0, LON0, 50, 10 * k)[1], "timestamp": T0 + 30 + 10 * k}
+          for k in range(1)] + [{"lat": offset(LAT0, LON0, 0, 60 + 10 * k)[0], "lon": offset(LAT0, LON0, 0, 60 + 10 * k)[1],
+                                 "timestamp": T0 + 90 + 10 * k} for k in range(2)]
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(dry, "crossings", lambda line: [(10.0, 40.0)] if len(line) == 2 and line[1][1] > LON0 + 0.0005 else [])
+    monkeypatch.setattr(api, "_dry_walk", lambda a, b: [a, (a[0] + 0.006, a[1]), b] if b[1] > LON0 + 0.0005 else [a, b])
+    kept, gone = api._reachable([dict(p) for p in fx], {"start": [LAT0, LON0]}, T0, T0 + 120)
+    assert gone == [] and len(kept) == 3
+
+
+def test_open_ground_is_crossed_not_gone_round(monkeypatch):
+    """Quay yards and plazas are open ground the router has no way across, so every route it gave went round and
+    the gap was left a flagged straight line. Now: the straight hop when nothing is in its way, else the route
+    with one straight step across open ground cutting out its loop. Never through a building or over water."""
+    from mapmatch.engine import dry, fill, ground
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(dry, "crossings", lambda line: [])
+    a, b = (LAT0, LON0), offset(LAT0, LON0, 0, 100)                       # 100 m north (offset: east, north)
+    # the route: up a lane 40 m, west 150 m, north 60 m, back east 150 m along the quay to b (a 400 m loop)
+    w = offset(LAT0, LON0, 0, 40)
+    loop = [a, w, offset(LAT0, LON0, -150, 40), offset(LAT0, LON0, -150, 100), b]
+    monkeypatch.setattr(ground, "blocked", lambda la0, lo0, la1, lo1: "")             # all open: up the lane it can
+    assert fill._open_step(a, b, [loop], fill._length([a, b])) == [a, w, b]           # follow, then across
+    away = [a, offset(LAT0, LON0, -150, 0), offset(LAT0, LON0, -150, 100), b]         # a route that turns away at once:
+    assert fill._open_step(a, b, [away], fill._length([a, b])) == [a, b]              # the straight hop
+    # a building between a and b, but the 60 m from the lane's top to the quay is open: up the lane, then across
+    blocked_ab = lambda la0, lo0, la1, lo1: "buildings" if abs(la0 - a[0]) < 1e-9 and abs(la1 - b[0]) < 1e-9 else ""  # noqa: E731
+    monkeypatch.setattr(ground, "blocked", blocked_ab)
+    step = fill._open_step(a, b, [loop], fill._length([a, b]))
+    assert step is not None and step[:2] == [a, w] and step[-1] == b and fill._length(step) < 110
+    # everything blocked: nothing (the caller keeps its straight piece, flagged)
+    monkeypatch.setattr(ground, "blocked", lambda *x: "buildings")
+    assert fill._open_step(a, b, [loop], fill._length([a, b])) is None
+    # water in the way of every shortcut: nothing either
+    monkeypatch.setattr(ground, "blocked", lambda *x: "")
+    monkeypatch.setattr(dry, "crossings", lambda line: [(0.0, 10.0)] if len(line) <= 3 else [])
+    assert fill._open_step(a, b, [loop], fill._length([a, b])) is None
+
+
+def test_open_ground_is_only_for_short_hops(monkeypatch):
+    """A long gap (an 18 km ride) has better ways than the router's loop with a shortcut in it."""
+    from mapmatch.engine import dry, fill, ground
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(dry, "crossings", lambda line: [])
+    monkeypatch.setattr(ground, "blocked", lambda *x: "")
+    a, b = (LAT0, LON0), offset(LAT0, LON0, 0, 2000)
+    loop = [a, offset(LAT0, LON0, -500, 0), offset(LAT0, LON0, -500, 2000), b]
+    assert fill._open_step(a, b, [loop], fill._length([a, b])) is None

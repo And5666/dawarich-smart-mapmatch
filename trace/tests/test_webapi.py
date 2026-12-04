@@ -519,48 +519,38 @@ def test_settings_defaults_match_the_page():
         assert page[k] == server[k], k
 
 
-# ------------------------------------------------------------- matching ----
+# ------------------------------------------------------------- map layers ----
 @pytest.mark.skipif(not DSN, reason="no TRACE_TEST_DSN")
-def test_match_journeys_can_be_edited(api):
-    """The Match page's API: list, one journey, an edit, a revoke, a scoped clear, the saved choices."""
+def test_scratch_countries_and_fog(api):
     seed(api)
-    from trace import db, jobs, layers
-    t = utc(2026, 11, 14, 9)
-    fixes = [fx(t + timedelta(seconds=30 * k), HOME[0] + 0.0006 * k, HOME[1] + 0.0011 * k) for k in range(24)]
-    with db.pool().connection() as c:
-        db.insert_fixes(c, fixes)
-        layers.run_dirty(c)
-        c.commit()
-    r = api.get("/api/match/journeys", params={"status": "pending"}).json()
-    assert r["total"] >= 1
-    j = r["journeys"][0]
-    assert j["status"] == "pending" and j["km"] is None
-    d = api.get("/api/match/journey", params={"t0": j["t0"], "t1": j["t1"]}).json()
-    assert d["status"] == "pending" and len(d["fixes"]) > 10 and d["edits"] == []
-    assert d["defaults"] == {"match_modes": ["walk", "cycle", "drive", "train"], "detailed": "keep", "strength": "fill"}
+    r = api.get("/api/insights/countries").json()
+    codes = [c["code"] for c in r["countries"]]
+    assert set(codes) == {"NL", "PT"} and r["countries"][0]["days"] >= 2
+    assert {f["properties"]["code"] for f in r["shapes"]["features"]} == {"NL", "PT"}
+    assert all(f["geometry"]["type"] == "MultiPolygon" for f in r["shapes"]["features"])
+    only = api.get("/api/insights/countries", params={"start": "2026-11-12", "end": "2026-11-12"}).json()
+    assert [c["code"] for c in only["countries"]] == ["PT"]
+    assert api.get("/api/insights/countries", params={"start": "bad"}).status_code == 400
+    ex = api.get("/api/heat/explored").json()["cells"]
+    assert ex and any(abs(c[0] - LISBON[0]) < 0.05 for c in ex) and any(abs(c[0] - HOME[0]) < 0.01 for c in ex)
 
-    e = post(api, "/match/edit", {"t0": j["t0"], "t1": j["t1"], "kind": "mode", "value": {"mode": "cycle"}})
-    assert e.status_code == 201 and e.json()["pending"] is True
-    d = api.get("/api/match/journey", params={"t0": j["t0"], "t1": j["t1"]}).json()
-    assert [(x["kind"], x["value"]) for x in d["edits"]] == [("mode", {"mode": "cycle"})]
-    assert post(api, "/match/edit", {"t0": j["t0"], "t1": j["t1"], "kind": "mode", "value": {"mode": "boat"}}).status_code == 400
-    assert post(api, "/match/edit", {"t0": j["t1"], "t1": j["t0"], "kind": "mode", "value": {"mode": "walk"}}).status_code == 400
 
-    rid = d["edits"][0]["id"]
-    assert post(api, "/match/edit/revoke", {"id": rid}).status_code == 200
-    assert api.get("/api/match/journey", params={"t0": j["t0"], "t1": j["t1"]}).json()["edits"] == []
-    assert post(api, "/match/edit/revoke", {"id": rid}).status_code == 400          # already revoked
-
-    assert post(api, "/settings", {"match_modes": ["cycle"], "match_detailed": "snap", "match_strength": "strict"}).status_code == 200
-    d = api.get("/api/match/journey", params={"t0": j["t0"], "t1": j["t1"]}).json()
-    assert d["defaults"] == {"match_modes": ["cycle"], "detailed": "snap", "strength": "strict"}
-    assert post(api, "/settings", {"match_modes": ["boat"]}).status_code == 400
-    assert post(api, "/settings", {"match_detailed": "always"}).status_code == 400
-    assert post(api, "/settings", {"match_strength": "maybe"}).status_code == 400
-
-    assert post(api, "/match/edit/clear", {"t0": j["t0"], "t1": j["t1"]}).status_code == 200
-    rr = post(api, "/match/rematch", {"scope": "journey", "t0": j["t0"], "t1": j["t1"]})
-    assert rr.status_code == 202 and rr.json()["running"] is True
-    assert post(api, "/match/rematch", {"scope": "journey", "t0": j["t0"], "t1": j["t1"]}).status_code == 409
-    jobs.finish({"checked": 1, "journeys": 1})
-    assert api.get("/api/match/rematch").json()["running"] is False
+def test_cache_kept_result_rules(monkeypatch):
+    """New data: the kept result now and a fresh one in the background; the user's own edits: worked out at once."""
+    from trace import cache
+    cache.clear()
+    monkeypatch.setattr(cache, "STALE_OK", True)
+    ver = [(1, 1, None, 1, None, 1, 1, 1, 1, 1)]
+    monkeypatch.setattr(cache, "version", lambda conn: ver[0])
+    ran = []
+    def fn(conn):
+        ran.append(ver[0]); return sum(1 for r in ran if r != "bg")
+    monkeypatch.setattr(cache, "_compute", lambda key, f: (ran.append("bg"), cache._busy.discard(key)))
+    assert cache.get(None, ("k",), fn) == 1 and cache.get(None, ("k",), fn) == 1 and len(ran) == 1
+    ver[0] = (2,) + ver[0][1:]                         # a new fix: kept result, refresh in the background
+    assert cache.get(None, ("k",), fn) == 1
+    import time; time.sleep(0.05)
+    assert "bg" in ran
+    ver[0] = ver[0][:7] + (2,) + ver[0][8:]           # a place edit: worked out now
+    assert cache.get(None, ("k",), fn) == 2
+    cache.clear()

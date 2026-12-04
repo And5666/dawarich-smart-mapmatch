@@ -5,7 +5,7 @@ Dawarich's modules import each other without file extensions ("./base_layer", "m
 a browser needs the exact URL, so every vendored module is listed under both spellings. Nothing here is fetched from the net."""
 import json, os
 HERE = os.path.dirname(os.path.abspath(__file__))
-m = {"maplibre-gl": "./dw/adapter/maplibre-gl.js", "i18n": "./dw/i18n.js"}
+m = {"maplibre-gl": "./dw/adapter/maplibre-gl.js", "i18n": "./dw/i18n.js", "h3-js": "./dw/vendor/h3-js.js"}
 root = os.path.join(HERE, "maps_maplibre")
 for d, _, fs in os.walk(root):
     for f in sorted(fs):

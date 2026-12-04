@@ -183,6 +183,64 @@ def _any_route(a: dict[str, Any], b: dict[str, Any], mode: str, chord: float,
     return None
 
 
+OPEN_ROUND_M = 150.0         # every route goes round: a hop up to this long goes straight over open ground
+OPEN_STEP_M = 120.0          # or the route's way to the edge of open ground, then a straight step this long at most
+OPEN_STEP_RATIO = 1.6        # and the whole thing no longer than this x the hop + OPEN_STEP_SLACK_M
+OPEN_STEP_SLACK_M = 60.0
+OPEN_STRAIGHT_COST = 1.5     # a metre drawn straight counts this much against a metre on a mapped way: the line
+                             # follows the paths it can (up a flight of steps) and steps across only the open part
+OPEN_STEP_MAX_M = 300.0      # only for short hops: a long gap has better ways (other profiles, _any_route)
+
+
+def _open(p: tuple[float, float], q: tuple[float, float]) -> bool:
+    """Nothing in the way of walking straight from p to q: no building, no water (ground.blocked samples the line)."""
+    return not ground.blocked(p[0], p[1], q[0], q[1])
+
+
+def _open_step(a: tuple[float, float], b: tuple[float, float], shapes: list[list[tuple[float, float]]],
+               chord: float) -> list[tuple[float, float]] | None:
+    """Squares, plazas and quay yards are open ground the router has no way across, so every route it offers goes
+    round them (a quay yard: up a flight of steps, round by the next street and back along the quay, for 25 m of open
+    yard; round a fountain pool at the head of a harbour). On foot or a bike people cross them. The
+    straight hop when nothing is in its way; else the route with one straight step across open ground cutting out a
+    loop (at either end or in the middle). The shortest that is dry and through no building; None when nothing is
+    short enough."""
+    from . import dry                                   # dry imports fill
+    if chord > OPEN_STEP_MAX_M:
+        return None
+    best: tuple[float, list[tuple[float, float]]] | None = None
+    if chord <= OPEN_ROUND_M and _open(a, b) and not dry.crossings([a, b]):
+        best = (OPEN_STRAIGHT_COST * chord, [a, b])
+    limit = OPEN_STEP_RATIO * chord + OPEN_STEP_SLACK_M
+    for shape in shapes:
+        pts: list[tuple[float, float]] = []
+        for p in (a, *[tuple(p[:2]) for p in shape], b):
+            if not pts or haversine(pts[-1][0], pts[-1][1], p[0], p[1]) > 0.5:
+                pts.append(p)                           # a route starts and ends on its ends: no doubled points
+        if len(pts) < 3:
+            continue
+        run = [0.0]
+        for p, q in zip(pts, pts[1:]):
+            run.append(run[-1] + haversine(p[0], p[1], q[0], q[1]))
+        n = len(pts)
+        for i in range(n - 1):
+            for k in range(i + 2, n):                   # step pts[i] -> pts[k], leaving out what lies between
+                if run[i] + (run[-1] - run[k]) >= limit:
+                    continue
+                d = haversine(pts[i][0], pts[i][1], pts[k][0], pts[k][1])
+                tot = run[i] + d + run[-1] - run[k]
+                cost = tot + (OPEN_STRAIGHT_COST - 1.0) * d
+                if d > OPEN_STEP_M or tot > limit or tot >= run[-1] or (best is not None and cost >= best[0]):
+                    continue
+                if not _open(pts[i], pts[k]):
+                    continue
+                cand = [*pts[:i + 1], *pts[k:]]
+                if ground.available() and dry.crossings(cand):
+                    continue
+                best = (cost, cand)
+    return best[1] if best else None
+
+
 def _way_round(length: float, chord: float) -> bool:
     return length - chord >= WAY_ROUND_EXTRA_M and length >= WAY_ROUND_RATIO * max(chord, 30.0)
 
@@ -296,6 +354,7 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
             bad = "way_round"
         return bad
 
+    tried: list[list[tuple[float, float]]] = []     # routes judged bad (they go round): see _open_step
     for prof, locs, check in attempts:
         r = valhalla.route(locs, prof)
         if not r:
@@ -323,6 +382,11 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
             coords = [(a["lat"], a["lon"]), *shape, (b["lat"], b["lon"])]
             return {"kind": "filled", "coords": coords}
         why.append(bad)
+        tried.append(shape)
+    if not mids and not force and mode in TRAIL_MODES and tried and ground.available():
+        step = _open_step((a["lat"], a["lon"]), (b["lat"], b["lon"]), tried, chord)
+        if step is not None:
+            return {"kind": "join" if len(step) == 2 else "filled", "why": [*why, "open_ground"], "coords": step}
     if "way_round" in why and chord <= WAY_ROUND_JOIN_M:
         # No route goes nearly straight there. Over so short a hop the plain
         # line between the two fixes is nearer the truth than a loop.

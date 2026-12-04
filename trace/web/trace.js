@@ -43,7 +43,9 @@ const dayEnd = key => dayStart(shiftDay(key, 1));
 const POINT_SCALE = { small: .7, medium: 1, large: 1.6 };
 const styleFrom = v => ({ color: v.route_color_mode, trackColor: v.track_color, width: Math.min(8, Math.max(1, +v.route_width || 3)), opacity: v.route_opacity,
   speedScale: v.speed_color_scale, flights: v.layer_flights, pointScale: POINT_SCALE[v.point_size] || 1, markGuessed: !!v.mark_guessed_routes });
-const LAYER_KEY = { routes: 'layer_routes', raw: 'layer_points', flights: 'layer_flights', visits: 'layer_visits', places: 'layer_places', heat: 'layer_heatmap' };
+const LAYER_KEY = { routes: 'layer_routes', raw: 'layer_points', flights: 'layer_flights', visits: 'layer_visits', places: 'layer_places', heat: 'layer_heatmap',
+  notes: 'layer_notes', hex: 'layer_hexagons', fog: 'layer_fog', scratch: 'layer_scratch' };
+const MORE = ['notes', 'hex', 'fog', 'scratch'];
 const layersFrom = v => Object.fromEntries(Object.entries(LAYER_KEY).map(([n, k]) => [n, !!v[k]]));
 UNITS.mi = settings.get('distance_unit') === 'mi';
 
@@ -57,7 +59,7 @@ function h(tag, cls, text) { const e = document.createElement(tag); if (cls) e.c
 const saveLayers = () => settings.set(Object.fromEntries(Object.entries(LAYER_KEY).filter(([n]) => n !== 'heat' || !S.heatForced).map(([n, k]) => [k, !!S.on[n]])));
 
 /* ---------- map ---------- */
-let map = null, dl = null, xl = null, replay = null, popup = null, declut = null, scaleCtl = null;
+let map = null, dl = null, xl = null, ml = null, replay = null, popup = null, declut = null, scaleCtl = null;
 const EMPTY = { type: 'FeatureCollection', features: [] };
 const FLAVORS = ['light', 'dark', 'white', 'grayscale', 'black'];
 function flavor_() {
@@ -116,10 +118,13 @@ function initMap() {
     onOpenChange: v => { el.replaytog.classList.toggle('map-button-cluster__btn--active', v); $('#mapwrap').classList.toggle('replaying', v);
       if (phone()) { if (v) { sheetBefore = sheet.cur(); sheet.set('s-peek'); } else if (sheetBefore) { sheet.set(sheetBefore); sheetBefore = null; } } } });
   xl = new DW.ExtraLayers(map, { colors: extraColours, onPlaceClick: key => openPlace(key) });
+  ml = new DW.MoreLayers(map, { beforeLines: () => ['heatmap', 'trace-tiles-thin', 'trace-route-thin'].find(id => map.getLayer(id)),
+    periodText: () => S.scope === 'all' ? ' (all time)' : S.scope === 'day' ? ' this day' : ' this ' + VIEW_NOUN[S.scope],
+    openDay: key => go(key) });
   // labels never pile up: visit labels first (longest stay wins), then saved-place labels (most visits)
   declut = DW.autoDeclutter(map, () => [
     { mgr: dl.layers && dl.layers.visits && dl.layers.visits.labels, prio: f => 1e12 + DW.byStay(f) },
-    { mgr: xl.layers && xl.layers.places && xl.layers.places.labels, prio: DW.byStay }],
+    { mgr: xl.layers && xl.layers.places && xl.layers.places.labels, prio: f => ((f.properties || {}).sel ? 2e12 : 0) + DW.byStay(f) }],
     () => [el.panel, document.querySelector('.map-button-cluster'), document.querySelector('.maplibregl-ctrl-top-right'), $('#period')]);
   if (window.ResizeObserver) new ResizeObserver(() => declut.queue()).observe(el.panel);   // sheet dragged: labels under it change
   el.panel.addEventListener('transitionend', () => declut.queue());
@@ -127,6 +132,7 @@ function initMap() {
     S.mapReady = true;
     dl.setRaw(S.on.raw); dl.setRoutes(S.on.routes); dl.setVisits(S.on.visits);
     dl.mount(); xl.mount(); xl.showPlaces(S.on.places || S.panel === 'places'); xl.showHeat(S.on.heat);
+    ml.mount(); for (const n of MORE) ml.show(n, !!S.on[n]);
     setMapData(); reflectSelection(); if (replay) replay.remount();
     applyBase(); applyProjection();
   });
@@ -261,7 +267,7 @@ async function load(date, { push = false } = {}) {
   S.items = buildItems(tl && tl.segments || [], date);
   buildDayMap(); renderDayFeed(); setMapData(); fitDay(false); syncReplay();
   loadMatch(date, tok);
-  refreshNow(); refreshHeat();
+  refreshNow(); refreshHeat(); refreshMore();
 }
 async function loadMatch(date, tok) {
   const m = await client.fetchMatch(date);
@@ -498,7 +504,7 @@ async function loadRange(view, start, end, { push = false, openDay = null, then 
   toast(null);
   writeURL(push); chrome(); cal.hide(); setMapData();
   if (view === 'all') renderAllFeed({ loading: true }); else renderRangeFeed({ loading: true });
-  refreshHeat(); refreshNow();
+  refreshHeat(); refreshNow(); refreshMore();
   // fit to the server's bounds for the range first (a jump, no flight: an animation would fetch tiles at every zoom on
   // the way), then let the tiles load at that view
   rangeBounds(view === 'all' ? null : { start, end: effEnd({ end }) }).then(b => {
@@ -571,19 +577,16 @@ async function loadAll(tok) {
   if (i >= 0) { S.firstDay = data.days[0].date; store.set('trace.firstDay', S.firstDay); S.range.start = S.firstDay; }
   S.rangeStats = data; S.allCountries = null;
   renderAllFeed(); legend(); periodChrome();
-  // countries: /insights per year, in parallel, once the totals are on screen
+  // countries, once the totals are on screen
   const ins = await insP; if (tok !== rangeToken) return;
   const years = ins && Array.isArray(ins.years) ? ins.years.map(Number) : [];
   if (years.length && Math.min(...years) < +S.firstDay.slice(0, 4) && first > Math.min(...years) + '-01-01') {   // remembered first day is stale: older data exists
     S.firstDay = null; store.set('trace.firstDay', ''); loadRange('all', null, null); return;
   }
-  const per = await Promise.all(years.map(y => ins.year === y ? Promise.resolve(ins) : insightsOf(y)));
+  // all-time countries in one call (was a full /insights per year, 1-5 s each)
+  const vc = await moreGet('countries', () => client.getJSON('insights/countries', {}));
   if (tok !== rangeToken) return;
-  const byCode = new Map();
-  for (const x of per) for (const c of (x && x.countries) || []) {
-    const o = byCode.get(c.code) || { code: c.code, name: c.name, days: 0 }; o.days += c.days || 0; byCode.set(c.code, o);
-  }
-  S.allCountries = per.some(Boolean) ? [...byCode.values()].sort((a, b) => b.days - a.days) : [];
+  S.allCountries = vc && Array.isArray(vc.countries) ? vc.countries.map(c => ({ code: c.code, name: c.name, days: c.days })) : [];
   renderAllFeed();
 }
 function renderAllFeed(state = {}) {
@@ -783,6 +786,32 @@ async function refreshHeat() {
 }
 function setHeat(on, { keep = false } = {}) { S.on.heat = on; if (!on) S.heatForced = false; if (!keep) settings.set({ layer_heatmap: on }); refreshHeat(); }
 
+/* ---- notes, hexagons, fog of war, scratch map: only fetched while their layer is on ---- */
+const moreCache = new Map();
+const viewSpan = () => S.scope === 'all' ? [null, null] : S.scope === 'day' ? [S.date, S.date] : [S.range.start, effEnd(S.range)];
+function moreGet(key, fn) {
+  const hit = moreCache.get(key);
+  if (hit && Date.now() - hit.at < 300000) return hit.p;
+  const p = fn().catch(() => null); moreCache.set(key, { at: Date.now(), p }); return p;
+}
+const spanArgs = ([a, b]) => a ? { start: a, end: b } : {};
+let moreTok = 0;
+async function refreshMore(only) {
+  if (!ml || (S.scope !== 'day' && !S.range)) return;
+  const tok = ++moreTok, span = viewSpan(), k = span.join('|'), want = only ? [only] : MORE;
+  const jobs = [];
+  for (const n of want) {
+    if (!S.on[n]) continue;
+    if (n === 'notes') jobs.push(moreGet('notes|' + k, () => client.getJSON('notes', spanArgs(span))).then(x => {
+      if (tok !== moreTok && !only) return; if (!x) return toast('Notes are not available right now.'); ml.setNotes(x.notes); }));
+    if (n === 'hex') jobs.push(moreGet('heat|' + k, () => client.getJSON('heat', spanArgs(span))).then(x => {
+      if (tok !== moreTok && !only) return; if (!x) return toast('Hexagons are not available right now.'); ml.setHexCells(x); }));
+    if (n === 'fog') jobs.push(moreGet('explored', () => client.getJSON('heat/explored', {})).then(x => { if (x) ml.setFogCells(x); else toast('Fog of war is not available right now.'); }));
+    if (n === 'scratch') jobs.push(moreGet('countries', () => client.getJSON('insights/countries', {})).then(x => { if (x) ml.setScratch(x); else toast('The scratch map is not available right now.'); }));
+  }
+  await Promise.all(jobs);
+}
+
 /* ---- live position: /now every 60 s while the page is visible (no ActionCable) ---- */
 const todayInView = () => S.scope === 'day' ? S.date === todayKey() : S.scope === 'all' || (!!S.range && S.range.start <= todayKey() && S.range.end >= todayKey());
 async function refreshNow() {
@@ -818,6 +847,7 @@ function applyLayer(name, on) {
   else if (name === 'flights') { S.style = { ...styleFrom(settings.all()), flights: on }; if (dl) dl.restyle(); }
   else if (name === 'places') { setPlacesOn(on, { save: false }); return; }
   else if (name === 'heat') { if (!on) S.heatForced = false; refreshHeat(); }
+  else if (MORE.includes(name)) { if (ml) ml.show(name, on); refreshMore(name); }
   syncPanes(); legend();
 }
 function setLayer(name, on) { applyLayer(name, on); settings.set({ [LAYER_KEY[name]]: on }); }
@@ -1018,5 +1048,5 @@ syncPanes(); syncTabs();
 initMap();
 await applyURL();
 if (S.on.places) pp.load();
-window.trace = { S, map: () => map, select, load, loadRange, dl: () => dl, replay: () => replay, openDiaryDay, settings, setLayer, showTab, closePanel, openCal, closeCal, applyBase };
+window.trace = { S, map: () => map, select, load, loadRange, dl: () => dl, replay: () => replay, openDiaryDay, settings, setLayer, applyLayer, ml: () => ml, showTab, closePanel, openCal, closeCal, applyBase };
 if (new URLSearchParams(location.search).has('debug')) setTimeout(() => { const m = map; document.body.dataset.dbg = JSON.stringify({ layers: m && m.getStyle().layers.map(l => l.id), n: dl && dl.data.route.features.length, loaded: m && m.loaded() }); }, 4000);

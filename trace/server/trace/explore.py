@@ -64,3 +64,22 @@ def heat(conn, d0: date | None, d1: date | None) -> dict:
         lon = lo * CELL / max(math.cos(math.radians(lat)), 0.01)
         cells.append([round(lat, 5), round(lon, 5), n])
     return {"cell_deg": CELL, "max": max((c[2] for c in cells), default=0), "cells": cells}
+
+
+def explored(conn) -> dict:
+    """Fog of war: every ~50 m cell ever visited, all time: where fixes were, plus along every drawn route line
+    (matched or filled; not flights, not stretches the engine left undrawn), so a ride with sparse fixes clears a
+    continuous path. {cells: [[lat, lon, 1]], cell_deg}"""
+    seen = set()
+    for la, lo, _ in heat(conn, None, None)["cells"]:
+        seen.add((round(la / CELL), round(lo * math.cos(math.radians(la)) / CELL)))
+    q = ("SELECT DISTINCT round(ST_Y(p) / %s)::int, round(ST_X(p) * cos(radians(ST_Y(p))) / %s)::int FROM ("
+         "SELECT (ST_DumpPoints(ST_Transform(ST_Segmentize(r.geom, 60), 4326))).geom AS p FROM route_line r "
+         "JOIN layer_match m ON m.id = r.match_id WHERE m.superseded_at IS NULL AND coalesce(r.mode, '') <> 'flight') q")
+    for a, b in conn.execute(q, (CELL, CELL)):
+        seen.add((a, b))
+    cells = []
+    for a, b in seen:
+        lat = a * CELL
+        cells.append([round(lat, 5), round(b * CELL / max(math.cos(math.radians(lat)), 0.01), 5), 1])
+    return {"cell_deg": CELL, "cells": cells}
