@@ -115,6 +115,15 @@ create named Home), **your places** (Places page, by radius), the **street** fro
 (`TRACE_PHOTON_URL`), else the nearest **town** from the bundled GeoNames list plus the spot, e.g.
 "Utrecht · 52.091, 5.122". Rename any place on the Places page; nearby stays share one name.
 
+## Kinds of place (Insights: Where your time goes)
+
+Insights adds up your time per kind of place (Home, Shopping, Pubs and bars, Cafés and food, Sport and fitness,
+Study, Work, ...) and writes a few short notes on what changed: the last 4 weeks against the 4 before, or a past year
+against the one before ("More time on sport and fitness: 20 h in the last 4 weeks, up from 10 h"; "New place: ...").
+A place's kind is the one you pick on the Places page, else Home, else what your Photon says a place **with that name**
+next to it is (a pub, a supermarket, a cinema; looked up once per name). Places named after their street are never
+guessed: pick a kind for them, and anything without one shows as "Not sorted".
+
 ## Privacy
 
 - Your history stays in your database. The server makes no outgoing requests except to the Valhalla and Photon you

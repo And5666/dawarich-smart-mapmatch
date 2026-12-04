@@ -26,7 +26,7 @@ def auto_id(name: str) -> str:
 
 def latest_revs(conn) -> dict[str, dict]:
     cur = conn.execute("SELECT DISTINCT ON (place_id) id, place_id, name, type, lat, lon, radius_m, note, merge_into, "
-                       "archived, source, created_at FROM place_rev ORDER BY place_id, id DESC")
+                       "archived, source, created_at, kind FROM place_rev ORDER BY place_id, id DESC")
     names = [c.name for c in cur.description]
     return {r[1]: dict(zip(names, r)) for r in cur.fetchall()}
 
@@ -156,6 +156,8 @@ def list_places(conn, t0: datetime | None = None, t1: datetime | None = None) ->
                     "first": a["first"] if a else None, "last": a["last"] if a else None,
                     "archived": bool(r and r["archived"]), "merge_into": r["merge_into"] if r else None})
     out.sort(key=lambda p: (-p["visits"], -p["minutes"], p["name"]))
+    from . import kinds
+    kinds.annotate(conn, out, revs)
     return out
 
 
@@ -200,6 +202,16 @@ def _num(v, field: str, lo: float, hi: float) -> float:
     return float(v)
 
 
+def _kind(v) -> str | None:
+    """A kind you picked (kinds.KINDS); None or "" = back to automatic."""
+    from .kinds import KIND_KEYS
+    if v in (None, ""):
+        return None
+    if not isinstance(v, str) or v not in KIND_KEYS:
+        raise Bad("kind must be one of: " + ", ".join(sorted(KIND_KEYS)))
+    return v
+
+
 def create_place(conn, b: dict) -> dict:
     name = _clean_text(b.get("name"), "name", 200, required=True)
     lat, lon = _num(b.get("lat"), "lat", -90, 90), _num(b.get("lon"), "lon", -180, 180)
@@ -207,8 +219,9 @@ def create_place(conn, b: dict) -> dict:
     note = _clean_text(b.get("note"), "note", 4000) or ""
     pid = "u%d" % conn.execute("SELECT nextval('place_seq')").fetchone()[0]
     typ = "home" if b.get("type") == "home" else "user"          # a home of your own overrides the one found in the data
-    conn.execute("INSERT INTO place_rev(place_id, name, type, lat, lon, radius_m, note) VALUES (%s,%s,%s,%s,%s,%s,%s)",
-                 (pid, name, typ, lat, lon, rad, note))
+    kind = _kind(b.get("kind"))
+    conn.execute("INSERT INTO place_rev(place_id, name, type, lat, lon, radius_m, note, kind) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                 (pid, name, typ, lat, lon, rad, note, kind))
     conn.commit()
     return {"id": pid, "name": name}
 
@@ -217,8 +230,10 @@ def update_place(conn, pid: str, b: dict) -> dict:
     if not _exists(conn, pid):
         raise Missing("no such place")
     cur = latest_revs(conn).get(pid) or {"name": None, "type": None, "lat": None, "lon": None, "radius_m": None,
-                                         "note": None, "merge_into": None, "archived": False}
-    new = {k: cur[k] for k in ("name", "type", "lat", "lon", "radius_m", "note", "merge_into", "archived")}
+                                         "note": None, "merge_into": None, "archived": False, "kind": None}
+    new = {k: cur[k] for k in ("name", "type", "lat", "lon", "radius_m", "note", "merge_into", "archived", "kind")}
+    if "kind" in b:
+        new["kind"] = _kind(b["kind"])
     if "name" in b:
         new["name"] = _clean_text(b["name"], "name", 200, required=True)
     if "note" in b:
@@ -248,10 +263,10 @@ def update_place(conn, pid: str, b: dict) -> dict:
                 seen.add(node)
                 node = (revs.get(node) or {}).get("merge_into")
             new["merge_into"] = tgt
-    conn.execute("INSERT INTO place_rev(place_id, name, type, lat, lon, radius_m, note, merge_into, archived) "
-                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+    conn.execute("INSERT INTO place_rev(place_id, name, type, lat, lon, radius_m, note, merge_into, archived, kind) "
+                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                  (pid, new["name"], new["type"] or ("user" if pid.startswith("u") else None), new["lat"], new["lon"],
-                  new["radius_m"], new["note"], new["merge_into"], new["archived"]))
+                  new["radius_m"], new["note"], new["merge_into"], new["archived"], new["kind"]))
     conn.commit()
     return {"id": pid, "changed": sorted(k for k in b if k in new)}
 

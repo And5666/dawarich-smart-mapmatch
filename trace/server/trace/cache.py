@@ -16,11 +16,11 @@ from datetime import datetime
 from . import db
 
 log = logging.getLogger("trace.cache")
-# first 6: data that arrives by itself (fixes, rebuilt layers, auto names); last 4: the user's own edits, which must show at once
+# first 7: data that arrives by itself (fixes, rebuilt layers, auto names, map kinds); last 4: the user's own edits, which must show at once
 VERSION_SQL = ("SELECT (SELECT max(id) FROM fix), (SELECT max(id) FROM layer_seg), (SELECT max(superseded_at) FROM layer_seg), "
-               "(SELECT max(id) FROM layer_match), (SELECT max(superseded_at) FROM layer_match), (SELECT max(id) FROM seg_name), "
+               "(SELECT max(id) FROM layer_match), (SELECT max(superseded_at) FROM layer_match), (SELECT max(id) FROM seg_name), (SELECT max(id) FROM place_kind), "
                "(SELECT max(id) FROM point_flag), (SELECT max(id) FROM place_rev), (SELECT max(id) FROM visit_rev), (SELECT max(id) FROM trip_rev)")
-EDITS = 6
+EDITS = 7
 STALE_OK = os.environ.get("TRACE_CACHE_STALE", "1") != "0"
 _lock = threading.Lock()
 _store: dict = {}       # key -> (version, value)

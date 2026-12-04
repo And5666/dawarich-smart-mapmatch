@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import cache, db, edits, explore, exports, geo, imports, insights as ins, layers, places, trips
+from . import cache, db, edits, explore, exports, geo, imports, insights as ins, kinds, layers, places, trips
 from .events import event
 from .guard import json_body, upload_guard, write_guard
 from .parse import _ts
@@ -84,7 +84,8 @@ async def api_trip(tid: str):
 
 @router.get("/places/list")
 async def api_places_list():
-    return _json({"places": await _run(places.list_places)})
+    return _json({"places": await _run(places.list_places),
+                  "kinds": [{"kind": k, "label": label} for k, label, _ in kinds.KINDS]})
 
 
 @router.get("/visits")

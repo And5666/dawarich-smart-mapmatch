@@ -44,7 +44,7 @@ function setTab(t) {
 
 /* ---------------- data ---------------- */
 async function loadPlaces() {
-  try { const d = await get('places/list'); S.places = (d.places || []).filter(p => isFinite(p.lat) && isFinite(p.lon)); S.err = null; }
+  try { const d = await get('places/list'); S.places = (d.places || []).filter(p => isFinite(p.lat) && isFinite(p.lon)); S.kinds = d.kinds || []; S.err = null; }
   catch (e) { S.err = e.message; S.places = S.places || null; }
 }
 async function loadVisits() {
@@ -99,7 +99,7 @@ function renderList(keepFocus) {
     name.addEventListener('click', e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); openPlace(p.id); });
     const tr = h('tr', { dataset: { id: p.id } },
       h('td', null, h('div', 'pl-namecell', typeIcon(p), h('div', 'pl-namecol', name,
-        h('div', 'pl-sub', (TYPE[p.type] || TYPE.place)[0], p.archived ? h('span', 'dw-badge', 'Archived') : null, p.note ? h('span', 'pl-sub__note', p.note) : null)))),
+        h('div', 'pl-sub', (TYPE[p.type] || TYPE.place)[0] + (p.kind && p.kind !== 'home' ? ' · ' + ((S.kinds || []).find(x => x.kind === p.kind) || {}).label : ''), p.archived ? h('span', 'dw-badge', 'Archived') : null, p.note ? h('span', 'pl-sub__note', p.note) : null)))),
       h('td', 'num', fNum(p.visits)),
       h('td', 'num pl-time', fDur(p.minutes)),
       h('td', 'nowrap muted pl-last', p.last ? fDateY(p.last) : '—'));
@@ -174,6 +174,21 @@ function renderDrawer() {
   ed.addEventListener('toggle', () => { S.edit = ed.open ? 'details' : null; if (ed.open) setTimeout(() => fName.focus(), 0); });
   det.append(ed);
 
+  /* kind (Trace: kinds.py): what sort of place this is; Insights adds up the time per kind ('Where your time goes').
+     'Automatic' = Home, or what the map says the place is; picking one overrides it, nothing else changes. */
+  const kindLabel = k => ((S.kinds || []).find(x => x.kind === k) || {}).label || k;
+  const kindSel = select([['', 'Automatic: ' + (p.kind_auto ? kindLabel(p.kind_auto) : 'not known')], ...(S.kinds || []).map(k => [k.kind, k.label])],
+    p.kind_by === 'you' ? p.kind : '', async v => {
+      kindSel.disabled = true;
+      try {
+        await savePlace(p, { kind: v });
+        if (v) { p.kind = v; p.kind_by = 'you'; } else { p.kind = p.kind_auto || null; p.kind_by = p.kind_auto ? (p.kind_auto === 'home' ? 'home' : 'map') : null; }
+        flash(v ? `"${nm(p.name)}" counts as ${kindLabel(v)}.` : `"${nm(p.name)}" is back to automatic.`); renderDrawer();
+      } catch (e) { kindSel.disabled = false; flash(e.message, 'error'); }
+    });
+  kindSel.id = 'pd-kind'; kindSel.setAttribute('aria-label', 'Kind of place');
+  const kindSec = sec('Kind', h('p', 'dw-hint', 'Insights adds up your time per kind of place.'), kindSel);
+
   /* location: radius (place_editor: drag-to-edit replaced by a slider with a live circle) */
   const loc = sec('Location');
   const rr = h('p', 'pl-kv', h('span', null, 'Visit radius'), h('b', 'dw-tabular', p.radius_m + ' m'));
@@ -223,7 +238,7 @@ function renderDrawer() {
   man.append(h('div', 'place-drawer__actions', h('h4', 'pl-h4', 'Merge duplicate'), h('p', 'dw-hint pl-mhint', 'Two places for the same spot? Merge them: the visits move to the place you keep.'),
     h('div', null, btn('Merge with another place…', { cls: 'sm', ic: 'merge', onclick: () => mergeDialog(p) }))));
 
-  side.replaceChildren(h('aside', { class: 'place-panel', 'aria-label': 'Place details' }, tb, h('div', 'place-drawer', header, hint, stats, range, det, loc, vs, man)));
+  side.replaceChildren(h('aside', { class: 'place-panel', 'aria-label': 'Place details' }, tb, h('div', 'place-drawer', header, hint, stats, range, det, kindSec, loc, vs, man)));
 }
 async function savePlace(p, patch) {
   const r = await post('places/' + encodeURIComponent(p.id), patch);

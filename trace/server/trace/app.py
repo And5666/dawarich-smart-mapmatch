@@ -22,7 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import appapi, auth, cache, config, db, explore, insights as ins, layers, match, matcher, naming, parse, stats, tiles, webapi
+from . import appapi, auth, cache, config, db, explore, insights as ins, kinds, layers, match, matcher, naming, parse, stats, tiles, webapi
 from .config import TZ, TZ_NAME
 from .events import event
 
@@ -70,6 +70,7 @@ def process(conn) -> dict:
     """One pass over new fixes: L2 layers, stay names, L3 lines, route tiles."""
     out = {"layers": layers.run_dirty(conn)}
     out["names"] = naming.run(conn)
+    out["kinds"] = kinds.fill(conn)
     out["match"] = match.run(conn, "dirty", limit=int(os.environ.get("TRACE_MATCH_LIMIT", "200")))
     out["lines_added"] = tiles.sync(conn)
     return out

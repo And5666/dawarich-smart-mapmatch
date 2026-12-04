@@ -25,15 +25,18 @@ the browser sends one, a same-origin `Origin`; anything else is 403. Errors are 
   `GET /api/heat/explored` every ~50 m cell ever visited, fixes plus drawn route lines (the Fog of war layer)
 
 ## The app's pages
-- `GET /api/insights?year=` year in numbers: km, modes, days out, countries, cities, months, records;
+- `GET /api/insights?year=` year in numbers: km, modes, days out, countries, cities, months, records, and `place_kinds`
+  {kinds: [{kind, label, minutes, visits, places: [{place_id, name, minutes, visits}]}] (`unsorted` last), changes:
+  [{type: kind|new_place|stopped, ...}], period: weeks|year, kind_list};
   `GET /api/insights/countries[?start&end]` countries visited with their outlines (the Scratch map layer)
 - Map matcher: `GET /api/matcher/journeys?start&end`, `GET /api/matcher/journeys/{id}`, `GET /api/matcher/journeys/{id}/edits`,
   `GET /api/matcher/journeys/{id}/export.gpx|geojson`; `POST /api/matcher/journeys/{id}/mode|split|gap|strict|snap|fixes|
   checked|lock|draw|undo|revert|recalculate` (each an append-only edit; the next background pass matches the journey again)
 - `GET /api/trips`, `GET /api/trips/{id}`; `POST /api/trips {name, t0, t1, note}`, `POST /api/trips/{id} {name?, t0?, t1?, note?, deleted?}`
   (suggested trips = nights more than 50 km from home and from any second home)
-- `GET /api/places/list`, `GET /api/visits?start&end`; `POST /api/places {name, lat, lon, radius_m, note, type?}`,
-  `POST /api/places/{id} {name?, note?, radius_m?, merge_into?, archived?}`, `POST /api/visits/{seg_id} {status?, place_id?}`
+- `GET /api/places/list` (each place with `kind`, `kind_by` you|home|map, `kind_auto`; plus `kinds`), `GET /api/visits?start&end`;
+  `POST /api/places {name, lat, lon, radius_m, note, type?, kind?}`,
+  `POST /api/places/{id} {name?, note?, radius_m?, merge_into?, archived?, kind?}` (`kind: ""` = back to automatic), `POST /api/visits/{seg_id} {status?, place_id?}`
 - `GET /api/points?start&end&device&source&limit&offset&order`, `POST /api/points/exclude {ids, excluded}` (the fixes stay
   in raw; the layers leave them out)
 - `GET /api/devices`; pairing and upload keys: `GET /api/devices/pending`, `POST /api/devices/pair/{id}`,

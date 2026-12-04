@@ -232,6 +232,18 @@ CREATE TABLE IF NOT EXISTS visit_rev(
 );
 CREATE INDEX IF NOT EXISTS visit_rev_t ON visit_rev(seg_t0, id);
 
+-- kinds of place (kinds.py): yours on place_rev.kind; what the map says, looked up once per name, in place_kind
+ALTER TABLE place_rev ADD COLUMN IF NOT EXISTS kind text;
+CREATE TABLE IF NOT EXISTS place_kind(
+  id          bigserial PRIMARY KEY,
+  place_id    text NOT NULL,
+  key         text NOT NULL,                -- rule version + the name looked up: a rename looks again
+  kind        text,                         -- NULL = the map does not say
+  osm         text,                         -- the tag it came from, e.g. amenity=pub
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS place_kind_pid ON place_kind(place_id, id);
+
 CREATE TABLE IF NOT EXISTS trip_rev(
   id          bigserial PRIMARY KEY,
   trip_id     int NOT NULL,

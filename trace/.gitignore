@@ -1,6 +1,7 @@
 # local state of a compose install
-db/
-data/
-valhalla/
-photon/
+# anchored: a bare data/ also hid web/data/ (the Import / export page and the kit Places, Points and Notes load)
+/db/
+/data/
+/valhalla/
+/photon/
 *.pmtiles

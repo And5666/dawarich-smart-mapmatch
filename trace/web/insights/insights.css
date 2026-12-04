@@ -136,3 +136,21 @@ a.ins-tile:hover{border-color:var(--accent-line)}
 .ins-rec__t .s{font-size:var(--t-xs);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ins-rec__v{font:600 18px/1.2 var(--font-ui);white-space:nowrap}
 .ins-rec__v small{font:400 var(--t-xs) var(--font-ui);color:var(--text-2)}
+
+/* where your time goes (kinds) */
+.ins-tk__list{gap:14px}
+.ins-tk .ins-ab{gap:12px}
+.ins-tk__dot{width:10px;height:10px;flex:none;margin:0 7px;border-radius:50%;background:var(--mc)}
+.ins-tk__l{width:150px;flex:none;font-size:var(--t-sm);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ins-tk .dw-progress i{background:var(--mc)}
+.ins-tk--un .ins-tk__l{color:var(--text-2)}
+.ins-tk__top{margin:4px 0 0 36px;font-size:var(--t-xs);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ins-tk__top a{color:var(--text-2);text-decoration:none}
+.ins-tk__top a:hover{text-decoration:underline}
+.ins-tk__notes{margin-bottom:16px;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.ins-tk__notes ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.ins-tk__notes li{display:flex;gap:8px;align-items:flex-start;font-size:var(--t-sm);color:var(--text-2)}
+.ins-tk__notes li .ic16{flex:none;margin-top:2px;color:var(--accent)}
+.ins-tk__notes b{color:var(--text);font-weight:600}
+.dw-card .dw-note a{color:var(--text-2)}
+@media (max-width:480px){.ins-tk__l{width:96px}.ins-tk__top{margin-left:0;white-space:normal}}

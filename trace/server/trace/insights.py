@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
-from . import geo, layers, places, stats
+from . import geo, kinds, layers, places, stats
 
 MIN_HOUR_SAMPLES = 2        # a country counts for a day from fixes alone when seen in at least 2 different hours
 
@@ -127,7 +127,7 @@ def insights(conn, year: int, now_year: int) -> dict:
     km_ld = (longest_day["km"] - longest_day["by_mode"].get("flight", 0.0)) if longest_day else 0
     return {"years": years(conn, now_year), "year": year, "km": st["km"], "by_mode": st["by_mode"],
             "moving_min": st["moving_min"], "days_out": st["days_out"], "trips": st["trips"],
-            "countries": countries, "cities": cities, "months": mlist,
+            "countries": countries, "cities": cities, "months": mlist, "place_kinds": kinds.summary(conn, year, now_year),
             "days": [{"date": d["date"], "km": d["km"], "heat": d["heat"],
                       "countries": day_countries.get(d["date"], []),
                       "country": (day_countries.get(d["date"]) or [None])[0]} for d in st["days"]], "top_places": top,

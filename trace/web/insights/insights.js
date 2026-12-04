@@ -75,7 +75,7 @@ function render() {
     content.append(h('div', 'dw-alert mb6', icon('info', 'ic20') + '<p>No stats for ' + d.year + ' yet. Stats are calculated from your tracked points.</p>'));
     return;
   }
-  content.append(h('div', 'ins-stats', ''), months(), calendar(), details());
+  content.append(h('div', 'ins-stats', ''), months(), calendar(), timeKinds(), details());
   renderStats();
   drawChart();
   centreCalendar();
@@ -371,13 +371,53 @@ function topPlaces() {
   const tp = (S.data.top_places || []).slice(0, 6);
   const sec = h('section', 'dw-card'); sec.setAttribute('aria-labelledby', 'tp-t');
   sec.innerHTML = '<div class="dw-card__b"><h2 class="dw-card__t" id="tp-t">' + icon('map-pin', 'ic20 accent') + 'Top visited places</h2>' +
-    (tp.length ? '<ol class="ins-top">' + tp.map((p, i) => '<li><a class="ins-top__r" href="/places/' + (p.place_id != null ? '?id=' + encodeURIComponent(p.place_id) : '') + '">' +
+    (tp.length ? '<ol class="ins-top">' + tp.map((p, i) => '<li><a class="ins-top__r" href="/places/' + (p.place_id != null ? '?place=' + encodeURIComponent(p.place_id) : '') + '">' +
       '<span class="ins-top__n">' + (i + 1) + '</span><span class="ins-top__name">' + esc(prettyPlace(p.name)) + '</span>' +
       '<span class="ins-top__s"><b>' + int(p.visits) + '</b> ' + (p.visits === 1 ? 'visit' : 'visits') + '</span><span class="ins-top__s"><b>' + dur(p.minutes) + '</b> total</span></a></li>').join('') + '</ol>'
       : '<div class="ins-none">' + icon('map-pin', 'ic24') + '<p>No visits recorded for this year.</p></div>') + '</div>';
   return sec;
 }
 const prettyPlace = n => n === 'home' ? 'Home' : n;
+
+/* ---------------------------------------------------------------- where your time goes (Trace: kinds.py)
+   Time at each kind of place in the year (Home, Shopping, Pubs and bars...), its top places, and short notes on what
+   changed: the last 4 weeks against the 4 before (this year) or the year against the one before. A place's kind comes
+   from the map or from the Places page; places with none are 'Not sorted'. */
+const KIND_COLOR = { home: 'var(--c1)', shopping: 'var(--c2)', pub: 'var(--c3)', food: 'var(--c4)', sport: 'var(--c5)', study: 'var(--c6)',
+  work: 'var(--c7)', culture: 'var(--c8)', outdoors: 'var(--m-walk)', travel: 'var(--m-train)', health: 'var(--m-cycle)',
+  people: 'var(--m-drive)', other: 'var(--text-2)', unsorted: 'var(--text-3)' };
+/* hours read better than days for time at places: "45 min", "2.5 h", "120 h" */
+function hrs(min) { min = Math.round(min || 0); if (min < 60) return min + ' min'; const x = min / 60; return (x < 10 ? (Math.round(x * 10) / 10).toLocaleString('en-GB') : int(x)) + ' h'; }
+const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+function changeText(c, pk, year) {
+  const now = pk.period === 'year' ? 'in ' + year : 'in the last 4 weeks', before = pk.period === 'year' ? 'in ' + (year - 1) : 'the 4 weeks before';
+  if (c.type === 'new_place') return 'New place: <b>' + esc(prettyPlace(c.name)) + '</b>, ' + plural(c.visits, 'visit') + ' ' + now + '.';
+  if (c.type === 'stopped') return 'Not been to <b>' + esc(prettyPlace(c.name)) + '</b> ' + now + '; ' + plural(c.visits, 'visit') + ' ' + before + '.';
+  if (!c.before_min) return cap(esc(c.phrase)) + ': <b>' + hrs(c.now_min) + '</b> ' + now + ', none ' + before + '.';
+  if (!c.now_min) return 'No time ' + esc(c.phrase) + ' ' + now + ', down from <b>' + hrs(c.before_min) + '</b> ' + before + '.';
+  const up = c.now_min > c.before_min;
+  return (up ? 'More' : 'Less') + ' time ' + esc(c.phrase) + ': <b>' + hrs(c.now_min) + '</b> ' + now + ', ' + (up ? 'up' : 'down') + ' from ' + hrs(c.before_min) + ' ' + before + '.';
+}
+function timeKinds() {
+  const pk = S.data.place_kinds || { kinds: [], changes: [] };
+  const rows = pk.kinds || [], total = rows.reduce((s, r) => s + r.minutes, 0);
+  const sec = h('section', 'dw-card mb6'); sec.setAttribute('aria-labelledby', 'tk-t');
+  const notes = (pk.changes || []).length ? '<div class="ins-tk__notes"><h3 class="ins-sub">What changed · ' + (pk.period === 'year' ? S.data.year + ' against ' + (S.data.year - 1) : 'the last 4 weeks against the 4 before') + '</h3><ul>' +
+    pk.changes.map(c => '<li>' + icon('sparkles') + '<span>' + changeText(c, pk, S.data.year) + '</span></li>').join('') + '</ul></div>' : '';
+  const list = rows.map(r => {
+    const p = total ? r.minutes / total * 100 : 0, un = r.kind === 'unsorted';
+    const tops = (r.kind === 'home' ? [] : r.places || []).map(x => '<a href="/places/?place=' + encodeURIComponent(x.place_id || '') + '">' + esc(prettyPlace(x.name)) + '</a> ' + hrs(x.minutes)).join(' · ');
+    return '<li class="ins-tk' + (un ? ' ins-tk--un' : '') + '" style="--mc:' + (KIND_COLOR[r.kind] || 'var(--text-3)') + '"><div class="ins-ab"><span class="ins-tk__dot" aria-hidden="true"></span><span class="ins-tk__l">' + esc(r.label) + '</span>' +
+      '<span class="dw-progress" role="img" aria-label="' + Math.round(p) + '%"><i style="width:' + p.toFixed(1) + '%"></i></span>' +
+      '<span class="ins-ab__k">' + hrs(r.minutes) + '</span><span class="ins-ab__p">' + (p < 1 ? '<1' : Math.round(p)) + '%</span></div>' +
+      (tops ? '<p class="ins-tk__top">' + tops + '</p>' : '') + '</li>';
+  }).join('');
+  const un = rows.find(r => r.kind === 'unsorted');
+  sec.innerHTML = '<div class="dw-card__b"><h2 class="dw-card__t" id="tk-t">' + icon('clock') + 'Where your time goes</h2>' + notes +
+    (list ? '<ul class="ins-ablist ins-tk__list">' + list + '</ul>' : '<p class="faint">No visits recorded for this year.</p>') +
+    (un ? '<p class="dw-note">' + hrs(un.minutes) + ' is at places without a kind yet. Pick one for a place on the <a href="/places/">Places</a> page.</p>' : '') + '</div>';
+  return sec;
+}
 function records() {
   const r = S.data.records || {};
   const sec = h('section', 'dw-card'); sec.setAttribute('aria-labelledby', 'rc-t');
