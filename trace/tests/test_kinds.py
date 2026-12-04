@@ -11,6 +11,11 @@ from test_webapi import DSN, api, post, seed, utc  # noqa: F401  (api is a fixtu
 from trace import kinds
 
 
+def abroad(api):
+    """The seed's place away from home (its name differs between copies of these tests)."""
+    return next(p["name"] for p in api.get("/api/places/list").json()["places"] if p["name"] != "home")
+
+
 def feat(key, value, name, lat, lon, osm_id=None):
     return {"properties": {"osm_key": key, "osm_value": value, "name": name, "osm_id": osm_id, "osm_type": "N"},
             "geometry": {"coordinates": [lon, lat]}}
@@ -80,21 +85,22 @@ def test_changes_rules():
 def test_kinds_end_to_end(api, monkeypatch):
     seed(api)
     from trace import db
+    FLAT = abroad(api)
     pl = {p["name"]: p for p in api.get("/api/places/list").json()["places"]}
     assert pl["home"]["kind"] == "home" and pl["home"]["kind_by"] == "home"
-    assert pl["Alfama flat"]["kind"] is None and pl["Alfama flat"]["kind_by"] is None
+    assert pl[FLAT]["kind"] is None and pl[FLAT]["kind_by"] is None
     assert {k["kind"] for k in api.get("/api/places/list").json()["kinds"]} == kinds.KIND_KEYS
 
     asked = []
     def lookup(name, lat, lon):
         asked.append(name)
-        return ("pub", "amenity=pub") if name == "Alfama flat" else (None, None)
+        return ("pub", "amenity=pub") if name == FLAT else (None, None)
     with db.pool().connection() as c:
         assert kinds.fill(c) == {"looked_up": 0}                # no Photon set: nothing looked up
         r = kinds.fill(c, lookup)
-        assert r["looked_up"] == 1 and r["found"] == 1 and asked == ["Alfama flat"]   # home is never looked up
+        assert r["looked_up"] == 1 and r["found"] == 1 and asked == [FLAT]   # home is never looked up
         assert kinds.fill(c, lookup)["looked_up"] == 0           # kept: not asked again
-    aid = pl["Alfama flat"]["id"]
+    aid = pl[FLAT]["id"]
     got = {p["id"]: p for p in api.get("/api/places/list").json()["places"]}
     assert got[aid]["kind"] == "pub" and got[aid]["kind_by"] == "map"
 
@@ -103,7 +109,7 @@ def test_kinds_end_to_end(api, monkeypatch):
     got = {p["id"]: p for p in api.get("/api/places/list").json()["places"]}
     assert got[aid]["kind"] == "food" and got[aid]["kind_by"] == "you" and got[aid]["kind_auto"] == "pub"
     assert post(api, "/places/" + aid, {"kind": "casino"}).status_code == 400
-    assert post(api, "/places/" + aid, {"name": "Alfama room"}).status_code == 200     # a rename keeps your kind
+    assert post(api, "/places/" + aid, {"name": "Rented room"}).status_code == 200     # a rename keeps your kind
     got = {p["id"]: p for p in api.get("/api/places/list").json()["places"]}
     assert got[aid]["kind"] == "food"
     assert post(api, "/places/" + aid, {"kind": ""}).status_code == 200
@@ -120,7 +126,7 @@ def test_kinds_end_to_end(api, monkeypatch):
     k = {r["kind"]: r for r in d["kinds"]}
     assert set(k) == {"home", "pub"}
     assert 30 * 60 <= k["home"]["minutes"] <= 42 * 60 and k["home"]["visits"] == 2      # 28 h + 14 h of fixes, less the edges
-    assert 36 * 60 <= k["pub"]["minutes"] <= 39 * 60 and k["pub"]["places"][0]["name"] == "Alfama room"
+    assert 36 * 60 <= k["pub"]["minutes"] <= 39 * 60 and k["pub"]["places"][0]["name"] == "Rented room"
     assert d["kinds"][0]["kind"] == "pub" or d["kinds"][0]["minutes"] >= d["kinds"][1]["minutes"]
     assert {x["kind"] for x in d["kind_list"]} == kinds.KIND_KEYS
 
@@ -142,7 +148,7 @@ def test_street_named_places_are_never_looked_up(api):
     seed(api)
     from trace import db
     with db.pool().connection() as c:
-        sid = c.execute("SELECT s.id FROM layer_seg s JOIN seg_name n ON n.seg_id = s.id WHERE n.name = 'Alfama flat' LIMIT 1").fetchone()[0]
+        sid = c.execute("SELECT s.id FROM layer_seg s JOIN seg_name n ON n.seg_id = s.id WHERE n.name = %s LIMIT 1", (abroad(api),)).fetchone()[0]
         c.execute("INSERT INTO seg_name(seg_id, name, type, places_ver) VALUES (%s, 'near Station Road (Northfield)', 'street', 't2')", (sid,))
         c.commit()
         asked = []
@@ -165,9 +171,9 @@ def test_host_does_the_lookups(api, monkeypatch, capsys):
     from trace import db
     with db.pool().connection() as c:
         todo = kinds.pending(c)
-    assert [p["name"] for p in todo] == ["Alfama flat"]                  # home is not looked up
+    assert [p["name"] for p in todo] == [abroad(api)]                    # home is not looked up
     p = todo[0]
-    feats = {p["id"]: [feat("amenity", "pub", "The Alfama Flat", p["lat"] + 0.0001, p["lon"], 1),
+    feats = {p["id"]: [feat("amenity", "pub", "The " + p["name"], p["lat"] + 0.0001, p["lon"], 1),
                        feat("highway", "residential", "Rua Nova", p["lat"], p["lon"], 2)],
              "a-nosuchplace": [feat("amenity", "pub", "x", 0, 0, 3)]}
     assert kinds.main(["todo"]) == 0
