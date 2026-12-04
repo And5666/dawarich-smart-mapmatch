@@ -6,6 +6,10 @@ sprites/v4/       Protomaps basemaps-assets sprites (light, dark), https://githu
 fonts/            Noto Sans (Regular, Medium, Italic) glyph ranges for Latin, Greek and Cyrillic, from Protomaps
                   basemaps-assets; SIL Open Font License 1.1 (fonts/OFL.txt). Other ranges are answered with an empty
                   glyph set by the server; to label other scripts, copy the full font folders from basemaps-assets here.
+leaflet.js        Leaflet 1.9.4, https://github.com/Leaflet/Leaflet, BSD-2-Clause (LICENSE.leaflet). Loaded only by browsers
+                  without WebGL (the 2D map, /shell/map2d.js, which also carries the few leaflet.css rules it needs).
+protomaps-leaflet.js  protomaps-leaflet 5.1.0 (dist/protomaps-leaflet.js), https://github.com/protomaps/protomaps-leaflet,
+                  BSD-3-Clause (LICENSE.protomaps-leaflet). Draws the PMTiles basemap on a 2D canvas; only without WebGL.
 maplibre-gl.js/.css  MapLibre GL JS 4.7.1, BSD-3-Clause. Not stored here: the image build copies it from
                   mapmatch/portal/static/vendor/ (same file the mapmatch portal uses), licence in LICENSE.maplibre there.
 
