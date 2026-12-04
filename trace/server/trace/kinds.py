@@ -9,19 +9,25 @@ A place's kind, first match wins:
   4. none: counted as 'Not sorted' until you pick one.
 Only the name is trusted, never the nearest thing: next to a supermarket the nearest feature can be a dry cleaner,
 next to a climbing wall a road. Without Photon only 1 and 2 apply.
+
+When Photon is reachable only from the host, not from the app's container, the host can do the lookups:
+    python -m trace.kinds todo            -> JSON [{id, name, lat, lon}] of places waiting for a lookup
+    python -m trace.kinds apply < f.json  -> {place id: [Photon features]} from the host, kept like a lookup here
 """
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
-from . import config, layers, places
+from . import layers, places
 
 log = logging.getLogger("trace.kinds")
 
@@ -43,6 +49,7 @@ KINDS = [
 ]
 KIND_KEYS = {k for k, _, _ in KINDS}
 UNSORTED = "unsorted"
+PHOTON_URL = os.environ.get("TRACE_PHOTON_URL", "").strip().rstrip("/")
 MATCH_M = 200.0          # a feature with the place's name further than this is another branch, not this place
 KIND_VER = 1             # bump when osm_kind or the matching changes: every place is looked up again
 
@@ -143,7 +150,7 @@ def pick(name: str, lat: float, lon: float, feats: list[dict]) -> tuple[str | No
 
 
 def _photon(path: str, params: dict) -> list[dict]:
-    url = "%s/%s?%s" % (config.PHOTON_URL, path, urllib.parse.urlencode(params))
+    url = "%s/%s?%s" % (PHOTON_URL, path, urllib.parse.urlencode(params))
     try:
         with urllib.request.urlopen(url, timeout=8) as r:
             return json.load(r).get("features") or []
@@ -197,23 +204,34 @@ def annotate(conn, plist: list[dict], revs: dict[str, dict]) -> None:
         p["kind"], p["kind_by"] = (mine, "you") if mine in KIND_KEYS else (ka, by)
 
 
-def fill(conn, lookup=None, limit: int = 300) -> dict:
-    """Look up the places whose name has no lookup yet (at most `limit` a run). lookup(name, lat, lon) ->
-    (kind, osm); default Photon (nothing to do without TRACE_PHOTON_URL)."""
-    if lookup is None:
-        if not config.PHOTON_URL:
-            return {"looked_up": 0}
-        lookup = photon_kind
+def pending(conn) -> list[dict]:
+    """Places whose name has no lookup yet: not home, not named after their street, not merged away."""
     revs = places.latest_revs(conn)
     auto = _auto(conn)
-    todo = [p for p in places.list_places(conn)
+    return [p for p in places.list_places(conn)
             if p["lat"] is not None and p["name"] and not p.get("merge_into") and not is_home(p, revs.get(p["id"]))
             and not street_named(p, revs.get(p["id"]))
             and (auto.get(p["id"]) or (None,))[0] != lookup_key(p["name"])]
+
+
+def fill(conn, lookup=None, limit: int = 300, features: dict | None = None) -> dict:
+    """Look up the places whose name has no lookup yet (at most `limit` a run). lookup(name, lat, lon) ->
+    (kind, osm); default Photon (nothing to do without TRACE_PHOTON_URL). features: {place id: [Photon features]}
+    fetched elsewhere (the host); only those places are done."""
+    if features is not None:
+        todo = [p for p in pending(conn) if p["id"] in features]
+        lookup = None
+    else:
+        if lookup is None:
+            if not PHOTON_URL:
+                return {"looked_up": 0}
+            lookup = photon_kind
+        todo = pending(conn)
     rows = []
     for p in todo[:limit]:
         try:
-            kind, osm = lookup(p["name"], p["lat"], p["lon"])
+            kind, osm = (pick(p["name"], p["lat"], p["lon"], features[p["id"]]) if features is not None
+                         else lookup(p["name"], p["lat"], p["lon"]))
         except OSError as e:                     # Photon down: the rest wait for the next run
             log.warning("photon: %s; %d place(s) left for the next run", e, len(todo) - len(rows))
             break
@@ -292,6 +310,11 @@ def _place_changes(now: dict, before: dict, names: dict, ever_before: set) -> li
             + [{"type": "stopped", "place_id": pid, "name": names.get(pid, pid), "visits": v} for v, pid in gone])
 
 
+def _day(d: date):
+    """(start, end) of a local day: layers.local_day, called london_day in older copies."""
+    return (getattr(layers, "local_day", None) or getattr(layers, "london_day"))(d)
+
+
 def summary(conn, year: int, now_year: int, now: datetime | None = None) -> dict:
     """Insights' 'Where your time goes' for one local year, and what changed: the last 4 weeks against the 4 before
     (this year), or the year against the one before (past years)."""
@@ -301,9 +324,8 @@ def summary(conn, year: int, now_year: int, now: datetime | None = None) -> dict
     kind = {p["id"]: p["kind"] for p in plist}
     names = {p["id"]: p["name"] for p in plist}
     kind_of = lambda pid: kind.get(pid) or UNSORTED                     # noqa: E731
-    from datetime import date
-    y0, _ = layers.local_day(date(year, 1, 1))
-    _, y1 = layers.local_day(date(year, 12, 31))
+    y0, _ = _day(date(year, 1, 1))
+    _, y1 = _day(date(year, 12, 31))
     year_t = _tally(stays, kind_of, y0, y1)
     labels = {k: label for k, label, _ in KINDS}
     rows = []
@@ -314,16 +336,42 @@ def summary(conn, year: int, now_year: int, now: datetime | None = None) -> dict
                                 for pid, (m, v) in top]})
     rows.sort(key=lambda r: (r["kind"] == UNSORTED, -r["minutes"]))
     if year == now_year:
-        end = min(now or datetime.now(layers.TZ), y1)
+        end = min(now or datetime.now(timezone.utc), y1)
         w1 = end - timedelta(days=WINDOW_DAYS)
         w0 = w1 - timedelta(days=WINDOW_DAYS)
         cur, prev, scale, period = _tally(stays, kind_of, w1, end), _tally(stays, kind_of, w0, w1), "weeks", "weeks"
         ever_before = {s["place_id"] for s in stays if s["t0"] < w1}
     else:
-        p0, _ = layers.local_day(date(year - 1, 1, 1))
+        p0, _ = _day(date(year - 1, 1, 1))
         cur, prev, scale, period = year_t, _tally(stays, kind_of, p0, y0), "year", "year"
         ever_before = {s["place_id"] for s in stays if s["t0"] < y0}
     has_before = any(a["minutes"] > 0 for a in prev.values())
     changes = (_changes(cur, prev, scale) + _place_changes(cur, prev, names, ever_before)) if has_before else []
     return {"kinds": rows, "changes": changes, "period": period, "window_days": WINDOW_DAYS,
             "kind_list": [{"kind": k, "label": label} for k, label, _ in KINDS]}
+
+
+def main(argv=None) -> int:
+    """python -m trace.kinds todo | apply (see the module notes)."""
+    import psycopg
+    from . import db
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] not in (["todo"], ["apply"]):
+        print("usage: python -m trace.kinds todo | apply < features.json", file=sys.stderr)
+        return 2
+    with psycopg.connect(db.DSN) as conn:
+        db.migrate(conn)
+        conn.commit()
+        if argv[0] == "todo":
+            print(json.dumps([{"id": p["id"], "name": p["name"], "lat": p["lat"], "lon": p["lon"]} for p in pending(conn)]))
+        else:
+            feats = json.load(sys.stdin)
+            if not isinstance(feats, dict) or not all(isinstance(v, list) for v in feats.values()):
+                print("apply: expected {place id: [features]}", file=sys.stderr)
+                return 2
+            print(json.dumps(fill(conn, features=feats)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

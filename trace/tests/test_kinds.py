@@ -154,3 +154,30 @@ def test_street_named_places_are_never_looked_up(api):
         asked.clear()
         kinds.fill(c, lambda n, la, lo: asked.append(n) or (None, None))
         assert asked == ["Old flat"]
+
+
+@pytest.mark.skipif(not DSN, reason="no TRACE_TEST_DSN")
+def test_host_does_the_lookups(api, monkeypatch, capsys):
+    """Photon reachable only from the host: `python -m trace.kinds todo`, then `apply` with what the host fetched."""
+    import io
+    import json
+    seed(api)
+    from trace import db
+    with db.pool().connection() as c:
+        todo = kinds.pending(c)
+    assert [p["name"] for p in todo] == ["Alfama flat"]                  # home is not looked up
+    p = todo[0]
+    feats = {p["id"]: [feat("amenity", "pub", "The Alfama Flat", p["lat"] + 0.0001, p["lon"], 1),
+                       feat("highway", "residential", "Rua Nova", p["lat"], p["lon"], 2)],
+             "a-nosuchplace": [feat("amenity", "pub", "x", 0, 0, 3)]}
+    assert kinds.main(["todo"]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["id"] == p["id"]
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(feats)))
+    assert kinds.main(["apply"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"looked_up": 1, "found": 1, "left": 0}
+    got = {x["id"]: x for x in api.get("/api/places/list").json()["places"]}
+    assert got[p["id"]]["kind"] == "pub" and got[p["id"]]["kind_by"] == "map"
+    with db.pool().connection() as c:
+        assert kinds.pending(c) == []                                        # done: not asked again
+    monkeypatch.setattr("sys.stdin", io.StringIO("[1, 2]"))
+    assert kinds.main(["apply"]) == 2 and kinds.main(["nope"]) == 2
