@@ -22,7 +22,7 @@ const S = { tab: qget('tab') === 'visits' ? 'visits' : 'places', places: null, e
   vStatus: qget('vstatus') || '', visits: null, vErr: null, vSel: null, placeVisits: {} };
 const side = $('#side');
 const byId = id => (S.places || []).find(p => p.id === id);
-/* auto names come lower-case ("home", "near Hogarth Walk"): show them with a capital, keep the stored name as is */
+/* auto names come lower-case ("home", "near Station Road"): show them with a capital, keep the stored name as is */
 const nm = n => n ? n.charAt(0).toUpperCase() + n.slice(1) : 'Unnamed place';
 
 /* ---------------- header ---------------- */

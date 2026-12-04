@@ -164,7 +164,7 @@ def lookup_key(name: str) -> str:
 
 
 def street_named(p: dict, rev: dict | None) -> bool:
-    """Trace named it after the street it is on ('near Hogarth Walk'): the name says nothing about what the place is.
+    """Trace named it after the street it is on ('near Station Road'): the name says nothing about what the place is.
     Once you rename it, the new name is looked up."""
     return p.get("type") == "street" and not (rev and rev.get("name"))
 
