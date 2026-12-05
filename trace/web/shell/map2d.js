@@ -536,7 +536,8 @@ class Map2D extends Evented {
     this.doubleClickZoom = HANDLER(lm, 'doubleClickZoom'); this.keyboard = HANDLER(lm, 'keyboard');
     this.touchZoomRotate = HANDLER(lm, 'touchZoom');
     // camera and pointer events, in MapLibre's names
-    const relay = t => lm.on(t, le => { if (t === 'movestart') this._moving = true; if (t === 'moveend') this._moving = false;
+    const relay = t => lm.on(t, le => { if (t === 'movestart') this._moving = true;
+      if (t === 'moveend') { this._moving = false; if (this._cvStyle && this._canvas.getAttribute('style') !== this._cvStyle) this._drawSoon(); }
       if (t === 'move' || t === 'zoom' || t === 'viewreset' || t === 'resize') this._drawSoon(); this.fire(t === 'viewreset' ? 'move' : t, { originalEvent: le && le.originalEvent }); });
     ['movestart', 'move', 'moveend', 'zoomstart', 'zoom', 'zoomend', 'dragstart', 'drag', 'dragend', 'viewreset', 'resize'].forEach(relay);
     for (const t of ['click', 'dblclick', 'contextmenu', 'mousedown', 'mouseup']) lm.on(t, le => this._pointer(t, le));
@@ -801,7 +802,7 @@ class Map2D extends Evented {
   resize() { this._lm.invalidateSize({ animate: false }); this._dirty(); return this; }
   triggerRepaint() { this._dirty(); return this; }
   redraw() { this._draw(); return this; }
-  remove() { cancelAnimationFrame(this._raf); this._lm.remove(); this._canvas.remove(); this._controls.remove(); this._removed = true; this.fire('remove'); }
+  remove() { this._cancel(); this._lm.remove(); this._canvas.remove(); this._controls.remove(); this._removed = true; this.fire('remove'); }
 
   /* ---- controls ---- */
   addControl(ctrl, pos) {
@@ -859,9 +860,31 @@ class Map2D extends Evented {
   }
 
   /* ---- drawing ---- */
-  _dirty() { if (!this._raf && !this._removed) this._raf = requestAnimationFrame(() => this._draw()); }
+  /* a heavy map (a long last draw) is redrawn at most every few draw-lengths, so animations do not freeze the page */
+  _dirty() {
+    if (this._raf || this._removed) return;
+    const wait = this._ms > 40 ? Math.max(0, this._at + 3 * this._ms - performance.now()) : 0;
+    if (wait > 0) { this._raf = -1; this._waitT = setTimeout(() => { this._raf = 0; this._draw(); }, wait); }
+    else this._raf = requestAnimationFrame(() => this._draw());
+  }
+  _cancel() { if (this._raf > 0) cancelAnimationFrame(this._raf); clearTimeout(this._waitT); clearTimeout(this._fullT); this._raf = 0; }
   /* camera moved: draw before the browser paints, so the lines move with the basemap (one draw per task) */
-  _drawSoon() { if (this._soon || this._removed) return; this._soon = true; queueMicrotask(() => { this._soon = false; cancelAnimationFrame(this._raf); this._draw(); }); }
+  _drawSoon() {
+    if (this._soon || this._removed) return;
+    this._soon = true;
+    queueMicrotask(() => {
+      this._soon = false;
+      const T = this._T, lm = this._lm;
+      // a heavy map being dragged: slide the last picture along and draw it anew once the map rests
+      if (T && this._ms > 25 && this._moving && Math.abs(lm.getZoom() - T.lz) < 1e-9) {
+        const o = lm.containerPointToLayerPoint([0, 0]).add(lm.getPixelOrigin());
+        this._canvas.setAttribute('style', this._cvStyle + `;transform:translate(${T.ox - o.x}px,${T.oy - o.y}px)`);
+        clearTimeout(this._fullT); this._fullT = setTimeout(() => this._draw(), 150);
+        return;
+      }
+      this._cancel(); this._draw();
+    });
+  }
   _ctx0() { return { z: this.getZoom(), f: null, gt: null, st: null, touched: false, vars: null }; }
   _view() {
     const lm = this._lm, s = lm.getSize(), lz = lm.getZoom();
@@ -886,11 +909,14 @@ class Map2D extends Evented {
     return true;
   }
   _draw() {
-    this._raf = 0;
+    this._cancel();
+    const t0 = performance.now();
     if (this._removed) return;
     const T = this._T = this._view(), cv = this._canvas, ctx = this._ctx, dpr = window.devicePixelRatio || 1;
     const w = Math.max(1, Math.round(T.W * dpr)), h = Math.max(1, Math.round(T.H * dpr));
-    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; cv.setAttribute('style', `position:absolute;left:0;top:0;width:${T.W}px;height:${T.H}px;pointer-events:none`); }
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    const st = `position:absolute;left:0;top:0;width:${T.W}px;height:${T.H}px;pointer-events:none`;
+    if (this._cvStyle !== st || cv.getAttribute('style') !== st) { this._cvStyle = st; cv.setAttribute('style', st); }
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, w, h); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (this._styleLoaded) {
       const labels = this._placeLabels(T);
@@ -906,6 +932,7 @@ class Map2D extends Evented {
         } catch (err) { console.warn('map2d layer ' + d.id, err); }
       }
     }
+    this._at = performance.now(); this._ms = this._at - t0;
     this.fire('render');
     clearTimeout(this._idleT);
     this._idleT = setTimeout(() => { if (!this._raf && !this._moving && this.areTilesLoaded()) this.fire('idle'); }, 60);
@@ -1088,7 +1115,7 @@ class Map2D extends Evented {
   queryRenderedFeatures(a, b) {
     let geom = a, o = b || {};
     if (a && !Array.isArray(a) && !(a instanceof Point) && !('x' in a)) { o = a; geom = null; }
-    const T = this._T || this._view();
+    const T = this._view();
     let box;
     if (!geom) box = [0, 0, T.W, T.H];
     else if (Array.isArray(geom) && Array.isArray(geom[0])) { const p = Point.convert(geom[0]), q = Point.convert(geom[1]); box = [Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y)]; }
