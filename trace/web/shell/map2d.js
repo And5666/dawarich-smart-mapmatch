@@ -497,6 +497,7 @@ class Evented {
   }
 }
 
+const SPARSE_ZOOM = 8, SPARSE_DATA_Z = 5;   // see _setBase
 class Map2D extends Evented {
   constructor(o = {}) {
     super();
@@ -586,6 +587,8 @@ class Map2D extends Evented {
   /* the basemap: the style's pmtiles vector source, drawn by protomaps-leaflet in the matching flavour */
   _setBase() {
     if (this._pm) { this._lm.removeLayer(this._pm); this._pm = null; }
+    for (const { layer } of this._pmLo || []) this._lm.removeLayer(layer);
+    this._pmLo = [];
     const seq = this._baseSeq = (this._baseSeq || 0) + 1;
     const src = Object.entries((this._style && this._style.sources) || {}).find(([, s]) => s.type === 'vector' && /^pmtiles:\/\//.test(s.url || ''));
     const flavor = this._flavor();
@@ -596,7 +599,7 @@ class Map2D extends Evented {
     if (!src || !PL) return;
     this._baseId = src[0];
     const url = src[1].url.replace(/^pmtiles:\/\//, '');
-    const make = maxz => {
+    const make = (maxz, sparse) => {
       if (seq !== this._baseSeq) return;
       const hide = this._hiddenBase();
       const o = { url, maxDataZoom: maxz, maxZoom: this._maxZ + 1, lang: 'en', attribution: '', tileDelay: 1 };
@@ -606,14 +609,32 @@ class Map2D extends Evented {
         o.backgroundColor = fl.background;
       } else o.flavor = flavor;
       this._baseHidden = hide.key;
+      this._pmLo = [];
+      if (sparse) {   // a regional file has tiles only inside its bounds (z1-z4 are partial too) and MapLibre keeps the parent tile where one is missing. Same here: layers that stop at
+                      // an earlier data zoom (z0 on the map's background) under the file's own tiles (no background of their own), only while zoomed out far enough for that to matter
+        for (let c = 0; c < Math.min(maxz, SPARSE_DATA_Z); c++)
+          this._pmLo.push({ c, layer: PL.leafletLayer(Object.assign({}, o, { maxDataZoom: c, zIndex: 1 + c, backgroundColor: c ? undefined : o.backgroundColor })) });
+        delete o.backgroundColor; o.zIndex = 10;
+        this._lm.off('zoomend', this._pmSync = this._pmSync || (() => this._syncLo()));
+        this._lm.on('zoomend', this._pmSync);
+      }
       this._pm = PL.leafletLayer(o);
       this._pm.addTo(this._lm);
+      this._syncLo();
     };
     if (window.pmtiles && pmtiles.PMTiles) {
       const cache = (Map2D._hdr = Map2D._hdr || new Map());
-      if (!cache.has(url)) cache.set(url, new pmtiles.PMTiles(url).getHeader().then(h => h.maxZoom).catch(() => 15));
-      cache.get(url).then(z => make(Math.max(0, Math.min(15, z || 15))));
+      if (!cache.has(url)) cache.set(url, new pmtiles.PMTiles(url).getHeader().catch(() => null));
+      cache.get(url).then(h => make(Math.max(0, Math.min(15, h && h.maxZoom || 15)),
+        !!h && (h.maxLon - h.minLon < 300 || h.maxLat - h.minLat < 150) ));
     } else make(15);
+  }
+  _syncLo() {
+    const z = this._lm.getZoom();
+    for (const { c, layer } of this._pmLo || []) {
+      const want = z < SPARSE_ZOOM && z - 1 > c, has = this._lm.hasLayer(layer);   // the file's own layer draws data zoom z - 1
+      if (want && !has) layer.addTo(this._lm); else if (!want && has) this._lm.removeLayer(layer);
+    }
   }
   /* basemap groups switched off in the page (setLayoutProperty visibility none on every GL layer of that kind) */
   _hiddenBase() {
