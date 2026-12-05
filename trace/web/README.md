@@ -12,6 +12,10 @@ Static pages served by the Trace server at `/` (no build step). ES modules, no f
 - `dw/`: Dawarich 1.23.0 map modules and styles (AGPL-3.0, `dw/LICENSE`), with Trace's adapter; `dw/NOTICE` lists every
   file and change. `dw/gen_importmap.py` prints the import map in `index.html`; `dw/gen_css.py` regenerates `dw/css/`.
 - `lib/`: PMTiles, Protomaps basemap styles, sprites and glyphs (`lib/NOTICE`). MapLibre is copied in by the image build.
+- Browsers without WebGL: every page makes its map through `shell/maplib.js` (a real WebGL check; also used when
+  MapLibre fails to start), which then loads `shell/map2d.js`: the same PMTiles basemap drawn in 2D by Leaflet +
+  protomaps-leaflet (`lib/`), and the page's own layers drawn from the same MapLibre layer definitions, with the same
+  clicks, popups and panels. Slower on big days; the globe view needs WebGL; basemap labels sit under the lines.
 
 All times are shown in the server's time zone, whatever the browser reports. The basemap is the PMTiles file the server
 is configured with; without one the map shows a plain background and a note.

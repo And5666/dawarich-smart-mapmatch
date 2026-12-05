@@ -161,6 +161,7 @@ copied, changed and left out. If you run a modified Trace for others, offer them
 - Place data: **GeoNames** cities15000 (CC-BY 4.0, <https://www.geonames.org/>) and **Natural Earth** admin-0
   countries (public domain, <https://www.naturalearthdata.com/>), see `server/geo/README`.
 - Maps: **MapLibre GL JS** (BSD-3-Clause), **PMTiles** and **Protomaps basemaps** (BSD-3-Clause), Noto Sans glyphs
-  (SIL OFL 1.1), sprites (CC0); details in `web/lib/NOTICE`. Map data © OpenStreetMap contributors (ODbL).
+  (SIL OFL 1.1), sprites (CC0); without WebGL **Leaflet** (BSD-2-Clause) and **protomaps-leaflet** (BSD-3-Clause);
+  details in `web/lib/NOTICE`. Map data © OpenStreetMap contributors (ODbL).
 - Icons: Lucide (ISC).
 - Map matching: the engine in this repository (see the repository root), with Valhalla (MIT) as the router.

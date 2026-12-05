@@ -2,6 +2,7 @@
    Layout follows Dawarich's map settings panel (app/views/map/maplibre/_settings_panel.html.erb): a section heading,
    then form-control rows (label-text font-medium, a short text-sm description, toggle / select / radio). Own code. */
 import { settings, DEFAULTS } from './store.js';
+import { hasWebGL } from '/shell/maplib.js';
 
 const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 let uid = 0;
@@ -10,7 +11,7 @@ export const SECTIONS = {
   appearance: { title: 'Appearance', fields: [
     { key: 'map_style', type: 'select', label: 'Map style', options: [['auto', 'Auto (follows the app theme)'], ['light', 'Light'], ['dark', 'Dark'], ['white', 'White'], ['grayscale', 'Grayscale'], ['black', 'Black']],
       help: 'The basemap style. Auto switches with the light or dark theme.' },
-    { key: 'globe_projection', type: 'toggle', label: 'Globe view', help: 'Draw the world as a globe when zoomed out (trips abroad, flights).' },
+    { key: 'globe_projection', type: 'toggle', label: 'Globe view', help: 'Draw the world as a globe when zoomed out (trips abroad, flights).', gl: true },
   ] },
   routes: { title: 'Routes', fields: [
     { key: 'route_color_mode', type: 'routecolor', label: 'Route colour' },
@@ -59,6 +60,7 @@ function toggleRow(f, sync) {
   const lab = h('label', 'set-toggle cursor-pointer');
   const t = h('span', 'set-toggle__text'); t.append(h('span', 'label-text font-medium', f.label)); if (f.help) t.append(desc(f.help));
   const inp = h('input', 'tl-toggle'); inp.type = 'checkbox'; inp.dataset.key = f.key;
+  if (f.gl && !hasWebGL()) { inp.disabled = true; lab.classList.remove('cursor-pointer'); t.append(desc('Needs WebGL, which this browser does not have (the map is drawn in 2D).')); }   // shell/map2d.js
   inp.addEventListener('change', () => settings.set({ [f.key]: inp.checked }));
   sync.push(v => { inp.checked = !!v[f.key]; });
   lab.append(t, inp); return lab;
