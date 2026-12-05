@@ -380,42 +380,64 @@ function topPlaces() {
 const prettyPlace = n => n === 'home' ? 'Home' : n;
 
 /* ---------------------------------------------------------------- where your time goes (Trace: kinds.py)
-   Time at each kind of place in the year (Home, Shopping, Pubs and bars...), its top places, and short notes on what
-   changed: the last 4 weeks against the 4 before (this year) or the year against the one before. A place's kind comes
-   from the map or from the Places page; places with none are 'Not sorted'. */
+   One card: the share of the year's time at home / at places with a kind / not sorted (one stacked bar), the kinds
+   (bars scaled to the biggest kind, so small ones stay readable), and what changed: the last 4 weeks against the 4
+   before (this year) or the year against the one before. A place's kind comes from the map or the Places page. */
 const KIND_COLOR = { home: 'var(--c1)', shopping: 'var(--c2)', pub: 'var(--c3)', food: 'var(--c4)', sport: 'var(--c5)', study: 'var(--c6)',
   work: 'var(--c7)', culture: 'var(--c8)', outdoors: 'var(--m-walk)', travel: 'var(--m-train)', health: 'var(--m-cycle)',
   people: 'var(--m-drive)', other: 'var(--text-2)', unsorted: 'var(--text-3)' };
 /* hours read better than days for time at places: "45 min", "2.5 h", "120 h" */
 function hrs(min) { min = Math.round(min || 0); if (min < 60) return min + ' min'; const x = min / 60; return (x < 10 ? (Math.round(x * 10) / 10).toLocaleString('en-GB') : int(x)) + ' h'; }
-const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
-function changeText(c, pk, year) {
-  const now = pk.period === 'year' ? 'in ' + year : 'in the last 4 weeks', before = pk.period === 'year' ? 'in ' + (year - 1) : 'the 4 weeks before';
-  if (c.type === 'new_place') return 'New place: <b>' + esc(prettyPlace(c.name)) + '</b>, ' + plural(c.visits, 'visit') + ' ' + now + '.';
-  if (c.type === 'stopped') return 'Not been to <b>' + esc(prettyPlace(c.name)) + '</b> ' + now + '; ' + plural(c.visits, 'visit') + ' ' + before + '.';
-  if (!c.before_min) return cap(esc(c.phrase)) + ': <b>' + hrs(c.now_min) + '</b> ' + now + ', none ' + before + '.';
-  if (!c.now_min) return 'No time ' + esc(c.phrase) + ' ' + now + ', down from <b>' + hrs(c.before_min) + '</b> ' + before + '.';
-  const up = c.now_min > c.before_min;
-  return (up ? 'More' : 'Less') + ' time ' + esc(c.phrase) + ': <b>' + hrs(c.now_min) + '</b> ' + now + ', ' + (up ? 'up' : 'down') + ' from ' + hrs(c.before_min) + ' ' + before + '.';
+const share = (a, t) => { const p = t ? a / t * 100 : 0; return p > 0 && p < 1 ? '<1%' : Math.round(p) + '%'; };
+const placeLink = (id, name) => '<a href="/places/?place=' + encodeURIComponent(id || '') + '">' + esc(prettyPlace(name)) + '</a>';
+function changeRows(pk) {
+  return pk.changes.filter(c => c.type === 'kind').map(c => {
+    const chip = !c.before_min ? ['new', 'New'] : !c.now_min ? ['down', 'None'] :
+      [c.now_min > c.before_min ? 'up' : 'down', (c.now_min > c.before_min ? '+' : '−') + int(Math.abs(c.now_min - c.before_min) / c.before_min * 100) + '%'];
+    return '<li class="ins-tk__chr" style="--mc:' + (KIND_COLOR[c.kind] || 'var(--text-3)') + '"><span class="ins-tk__dot"></span>' +
+      '<span class="ins-tk__chl">' + esc(c.label) + '</span><span class="ins-tk__chv tabnum">' + hrs(c.now_min) + '</span>' +
+      '<span class="ins-tk__chip ' + chip[0] + '" title="' + (c.before_min ? 'from ' + hrs(c.before_min) : 'none before') + '">' + chip[1] + '</span></li>';
+  }).join('');
+}
+function placeRows(pk, type, label) {
+  const xs = pk.changes.filter(c => c.type === type);
+  if (!xs.length) return '';
+  return '<div class="ins-tk__pl"><h4>' + label + '</h4><ul>' + xs.map(c => '<li>' + placeLink(c.place_id, c.name) +
+    '<span class="tabnum">' + plural(c.visits, 'visit') + (type === 'stopped' ? ' before' : '') + '</span></li>').join('') + '</ul></div>';
 }
 function timeKinds() {
-  const pk = S.data.place_kinds || { kinds: [], changes: [] };
-  const rows = pk.kinds || [], total = rows.reduce((s, r) => s + r.minutes, 0);
-  const sec = h('section', 'dw-card mb6'); sec.setAttribute('aria-labelledby', 'tk-t');
-  const notes = (pk.changes || []).length ? '<div class="ins-tk__notes"><h3 class="ins-sub">What changed · ' + (pk.period === 'year' ? S.data.year + ' against ' + (S.data.year - 1) : 'the last 4 weeks against the 4 before') + '</h3><ul>' +
-    pk.changes.map(c => '<li>' + icon('sparkles') + '<span>' + changeText(c, pk, S.data.year) + '</span></li>').join('') + '</ul></div>' : '';
-  const list = rows.map(r => {
-    const p = total ? r.minutes / total * 100 : 0, un = r.kind === 'unsorted';
-    const tops = (r.kind === 'home' ? [] : r.places || []).map(x => '<a href="/places/?place=' + encodeURIComponent(x.place_id || '') + '">' + esc(prettyPlace(x.name)) + '</a> ' + hrs(x.minutes)).join(' · ');
-    return '<li class="ins-tk' + (un ? ' ins-tk--un' : '') + '" style="--mc:' + (KIND_COLOR[r.kind] || 'var(--text-3)') + '"><div class="ins-ab"><span class="ins-tk__dot" aria-hidden="true"></span><span class="ins-tk__l">' + esc(r.label) + '</span>' +
-      '<span class="dw-progress" role="img" aria-label="' + Math.round(p) + '%"><i style="width:' + p.toFixed(1) + '%"></i></span>' +
-      '<span class="ins-ab__k">' + hrs(r.minutes) + '</span><span class="ins-ab__p">' + (p < 1 ? '<1' : Math.round(p)) + '%</span></div>' +
-      (tops ? '<p class="ins-tk__top">' + tops + '</p>' : '') + '</li>';
-  }).join('');
-  const un = rows.find(r => r.kind === 'unsorted');
-  sec.innerHTML = '<div class="dw-card__b"><h2 class="dw-card__t" id="tk-t">' + icon('clock') + 'Where your time goes</h2>' + notes +
-    (list ? '<ul class="ins-ablist ins-tk__list">' + list + '</ul>' : '<p class="faint">No visits recorded for this year.</p>') +
-    (un ? '<p class="dw-note">' + hrs(un.minutes) + ' is at places without a kind yet. Pick one for a place on the <a href="/places/">Places</a> page.</p>' : '') + '</div>';
+  const d = S.data, pk = d.place_kinds || { kinds: [], changes: [] }, rows = pk.kinds || [];
+  const home = rows.find(r => r.kind === 'home'), un = rows.find(r => r.kind === 'unsorted');
+  const kinds = rows.filter(r => r.kind !== 'home' && r.kind !== 'unsorted');
+  const hm = home ? home.minutes : 0, um = un ? un.minutes : 0, om = kinds.reduce((s, r) => s + r.minutes, 0), total = hm + om + um;
+  const sec = h('section', 'dw-card mb6 ins-tk'); sec.setAttribute('aria-labelledby', 'tk-t');
+  if (!total) {
+    sec.innerHTML = '<div class="dw-card__b"><h2 class="dw-card__t" id="tk-t">' + icon('clock') + 'Where your time goes</h2><p class="faint">No visits recorded for this year.</p></div>';
+    return sec;
+  }
+  /* the bar: home, then every kind in its own colour, then not sorted; the legend groups the kinds into one entry */
+  const segs = [[hm, KIND_COLOR.home, 'Home'], ...kinds.map(r => [r.minutes, KIND_COLOR[r.kind] || 'var(--text-3)', r.label]), [um, KIND_COLOR.unsorted, 'Not sorted']].filter(p => p[0] > 0);
+  const swatch = kinds.length ? '<span class="ins-tk__sw">' + kinds.slice(0, 3).map(r => '<i style="background:' + (KIND_COLOR[r.kind] || 'var(--text-3)') + '"></i>').join('') + '</span>' : '';
+  const legend = [[hm, '<span class="ins-tk__dot" style="--mc:' + KIND_COLOR.home + '"></span>', 'Home'], [om, swatch, 'Kinds of place'],
+    [um, '<span class="ins-tk__dot" style="--mc:' + KIND_COLOR.unsorted + '"></span>', 'Not sorted']].filter(p => p[0] > 0);
+  const bar = '<div class="ins-tk__share" role="img" aria-label="' + legend.map(p => p[2] + ' ' + share(p[0], total)).join(', ') + '">' +
+    segs.map(p => '<i style="flex:' + p[0] + ' 1 0;background:' + p[1] + '" title="' + esc(p[2]) + ' ' + hrs(p[0]) + '"></i>').join('') + '</div>' +
+    '<ul class="ins-tk__legend">' + legend.map(p => '<li>' + p[1] + p[2] + ' <b class="tabnum">' + hrs(p[0]) + '</b><span class="tabnum">' + share(p[0], total) + '</span></li>').join('') + '</ul>';
+  const max = Math.max(1, ...kinds.map(r => r.minutes));
+  const list = kinds.length ? '<ul class="ins-tk__list">' + kinds.map(r => '<li class="ins-tk__row" style="--mc:' + (KIND_COLOR[r.kind] || 'var(--text-3)') + '">' +
+      '<span class="ins-tk__dot"></span><span class="ins-tk__name"><b>' + esc(r.label) + '</b><span>' + (r.places || []).map(x => esc(prettyPlace(x.name))).join(', ') + '</span></span>' +
+      '<span class="ins-tk__bar"><i style="width:' + Math.max(2, r.minutes / max * 100).toFixed(1) + '%"></i></span>' +
+      '<span class="ins-tk__h tabnum">' + hrs(r.minutes) + '</span></li>').join('') + '</ul>'
+    : '<p class="faint ins-tk__empty">No places with a kind yet. Pick one for a place on the Places page.</p>';
+  const per = pk.period === 'year' ? [String(d.year), 'against ' + (d.year - 1)] : ['Last 4 weeks', 'against the 4 before'];
+  const ch = changeRows(pk), pl = placeRows(pk, 'new_place', 'New places') + placeRows(pk, 'stopped', 'Not visited since');
+  const side = '<aside class="ins-tk__side" aria-labelledby="tk-ch"><h3 class="ins-tk__st" id="tk-ch">' + per[0] + ' <span>' + per[1] + '</span></h3>' +
+    (ch || pl ? (ch ? '<ul class="ins-tk__chl-list">' + ch + '</ul>' : '') + pl : '<p class="faint">No big changes.</p>') + '</aside>';
+  const tops = un && (un.places || []).length ? ' Biggest: ' + un.places.map(x => placeLink(x.place_id, x.name)).join(', ') + '.' : '';
+  const foot = un ? '<div class="ins-tk__foot"><p><b class="tabnum">' + hrs(um) + '</b> is at places without a kind yet.' + tops + '</p><a class="ins-tk__go" href="/places/">Sort places →</a></div>' : '';
+  sec.innerHTML = '<div class="dw-card__b"><div class="ins-tk__head"><h2 class="dw-card__t" id="tk-t">' + icon('clock') + 'Where your time goes</h2>' +
+    '<span class="ins-tk__tot tabnum">' + hrs(total) + ' at places in ' + d.year + '</span></div>' + bar +
+    '<div class="ins-tk__grid"><div><h3 class="ins-tk__st">By kind of place</h3>' + list + '</div>' + side + '</div>' + foot + '</div>';
   return sec;
 }
 function records() {
