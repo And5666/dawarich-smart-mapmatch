@@ -8,6 +8,7 @@
    and the GPS fixes: kept (accent dots), left out (red, with the reason in the panel), excluded by hand (hollow grey). */
 import { css, isDark } from '/insights/common.js';
 import { loadMapLib } from '/trips/tripmap.js';
+import { newMap, libOf } from '/shell/maplib.js';
 import { BASEMAP } from '/shell/config.js';
 
 const EMPTY = { type: 'FeatureCollection', features: [] };
@@ -36,9 +37,10 @@ export class MatchMap {
     this.view = 'all'; this.ov = { url: null, ids: [], flagged: [], hot: null, halo: true, width: 1 }; this.onRoute = onRoute; this.onHover = onHover;
   }
   async init() {
-    const L = this.L = await loadMapLib();
-    const map = this.map = new L.Map({ container: this.el, style: baseStyle(), center: [0, 20], zoom: 1.5, minZoom: 1.5,
+    let L = await loadMapLib();
+    const map = this.map = await newMap(L, { container: this.el, style: baseStyle(), center: [0, 20], zoom: 1.5, minZoom: 1.5,
       attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false });
+    L = this.L = libOf(map, L);
     map.touchZoomRotate.disableRotation();
     map.addControl(new L.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new L.ScaleControl({ unit: 'metric' }), 'bottom-right');

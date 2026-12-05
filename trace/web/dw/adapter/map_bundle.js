@@ -1,6 +1,6 @@
 /* Trace adapter: everything that needs MapLibre, in one module so trace.js can load it in one try/catch.
    (trace.js still lists, navigates and summarises the day if this fails to load.) */
-export { default as maplibregl } from './maplibre-gl.js';
+export { default as maplibregl, useLib } from './maplibre-gl.js';
 export { DayLayers } from './layers.js';
 export { ExtraLayers, withAlpha } from './extra_layers.js';
 export { MoreLayers } from './more_layers.js';

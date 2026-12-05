@@ -9,6 +9,7 @@
 import { BASEMAP } from '/shell/config.js';
 import { routeFeatures } from './vendor/line_prep.js';
 import { css, isDark, dayKeyOf } from '/insights/common.js';
+import { hasWebGL, load2D, newMap, libOf } from '/shell/maplib.js';
 
 /* Dawarich utils/day_route_collections.js PALETTE + generateDayPalette */
 const PALETTE = ['#6366F1', '#F43F5E', '#10B981', '#F59E0B', '#0EA5E9', '#A855F7', '#F97316', '#14B8A6', '#EC4899', '#84CC16', '#06B6D4', '#D946EF'];
@@ -38,6 +39,7 @@ export function normJourneys(list) {
 let libP = null;
 export function loadMapLib() {
   if (!libP) libP = (async () => {
+    if (!hasWebGL()) return load2D();   // no WebGL: the same map in 2D (/shell/map2d.js)
     const m = await import('/lib/maplibre-gl.js').catch(() => null);
     const L = (m && m.Map) ? m : (m && m.default && m.default.Map ? m.default : globalThis.maplibregl);
     if (!L) throw new Error('maplibre-gl not available');
@@ -62,9 +64,10 @@ const EMPTY = { type: 'FeatureCollection', features: [] };
 export class TripMap {
   constructor(el, { onDayClick } = {}) { this.el = el; this.onDayClick = onDayClick; this.fc = EMPTY; this.colors = new Map(); this.sel = null; this.bounds = null; this.dayBounds = {}; }
   async init() {
-    const L = this.L = await loadMapLib();
-    const map = this.map = new L.Map({ container: this.el, style: baseStyle(), center: [0, 20], zoom: 1.5, minZoom: 1.5,
+    let L = await loadMapLib();
+    const map = this.map = await newMap(L, { container: this.el, style: baseStyle(), center: [0, 20], zoom: 1.5, minZoom: 1.5,
       attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, cooperativeGestures: false });
+    L = this.L = libOf(map, L);
     map.touchZoomRotate.disableRotation();
     map.addControl(new L.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new L.ScaleControl({ unit: 'metric' }), 'bottom-right');

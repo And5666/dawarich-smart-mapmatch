@@ -1,12 +1,15 @@
 import { BASEMAP } from '/shell/config.js';
+import { hasWebGL, load2D, newMap, libOf } from '/shell/maplib.js';
 /* Trace kit: a MapLibre map on the offline PMTiles basemap (same style the map page builds in web/trace.js),
    plus Dawarich's point / place / visit / note marker styling (values from Dawarich 1.23.0 layers, AGPL-3.0-or-later:
    places_layer.js radius fill .1 + outline .65 + 10 px centre, points #3b82f6 + white ring, selected_points_layer #ef4444,
    notes_layer #f59e0b, visits_layer 12 px dots + 20 px green halo). Own code; nothing remote.
-   Needs in the page: /lib/maplibre-gl.css, <script src="/lib/pmtiles.js">, <script src="/lib/basemaps.js">. */
+   Needs in the page: /lib/maplibre-gl.css, <script src="/lib/pmtiles.js">, <script src="/lib/basemaps.js">.
+   Without WebGL the same map is drawn in 2D (/shell/maplib.js, /shell/map2d.js): same API, nothing to change here. */
 let lib = null;
 async function loadLib() {
   if (lib) return lib;
+  if (!hasWebGL()) return (lib = await load2D());
   const m = await import('/lib/maplibre-gl.js').catch(() => null);
   lib = (m && m.Map) ? m : (m && m.default && m.default.Map ? m.default : globalThis.maplibregl);
   if (!lib) throw new Error('maplibre-gl not available');
@@ -51,9 +54,10 @@ export class MiniMap {
     this.promise = this.init(center, zoom, interactive).catch(e => { console.warn('map', e); el.classList.add('dw-map--off'); el.textContent = 'Map not available.'; });
   }
   async init(center, zoom, interactive) {
-    const L = await loadLib(); this.L = L;
-    const map = this.map = new L.Map({ container: this.el, style: baseStyle(), center, zoom, minZoom: 2, attributionControl: { compact: true },
+    let L = await loadLib();
+    const map = this.map = await newMap(L, { container: this.el, style: baseStyle(), center, zoom, minZoom: 2, attributionControl: { compact: true },
       dragRotate: false, pitchWithRotate: false, interactive });
+    L = this.L = libOf(map, L);
     if (interactive) { map.touchZoomRotate.disableRotation(); map.addControl(new L.NavigationControl({ showCompass: false }), 'top-right'); }
     const blank = id => { if (!map.hasImage(id)) map.addImage(id, { width: 1, height: 1, data: new Uint8Array(4) }); };
     if (typeof map.setMissingStyleImageResolver === 'function') map.setMissingStyleImageResolver(blank); else map.on('styleimagemissing', e => blank(e.id));

@@ -13,6 +13,7 @@ import { renderSections, resetButton, keysOf, speedGradient } from './settings/f
 import { mountNav, setShortcuts } from './shell/nav.js';
 const API = '/api/';          // one place for the data base URL
 import { TZ, BASEMAP } from '/shell/config.js';
+import { newMap, libOf } from '/shell/maplib.js';
 const client = new TraceClient(API);
 const $ = s => document.querySelector(s);
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -21,7 +22,8 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch { return 
 const phone = () => matchMedia('(max-width: 760px)').matches;
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/* ---------- map library + Dawarich modules (tolerant of the v4 UMD build used in tests) ---------- */
+/* ---------- map library + Dawarich modules (tolerant of the v4 UMD build used in tests; without WebGL the 2D
+   stand-in from /shell/maplib.js, same API, see dw/adapter/maplibre-gl.js) ---------- */
 let DW = null, maplibregl = null;
 try { DW = await import('./dw/adapter/map_bundle.js'); maplibregl = DW.maplibregl; } catch (e) { console.warn('map modules', e); maplibregl = window.maplibregl || null; }
 if (maplibregl && window.pmtiles) { try { maplibregl.addProtocol('pmtiles', new pmtiles.Protocol().tile); } catch (e) {} }
@@ -89,11 +91,12 @@ function extraColours() {
   return { seq: [1, 2, 3, 4, 5].map(i => css('--seq' + i) || '#2563eb'), accent: css('--accent') || '#2563eb', home: css('--c3') || '#00b894', place: css('--accent') || '#2563eb',
     street: css('--c-neutral') || '#888', casing: css('--surface-1') || '#fff', now: css('--now') || '#e11d48' };
 }
-function initMap() {
+async function initMap() {
   if (!maplibregl || !DW) { $('#map').textContent = 'Map library not available.'; return; }
   // no maxBounds: trips abroad (a flight day) must stay reachable; a regional basemap simply has no detail there
-  map = new maplibregl.Map({ container: 'map', style: baseStyle(), center: [0, 20], zoom: 1.5, minZoom: 1,   // 1: all time across continents must fit a phone's width
+  map = await newMap(maplibregl, { container: 'map', style: baseStyle(), center: [0, 20], zoom: 1.5, minZoom: 1,   // 1: all time across continents must fit a phone's width
     attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false });
+  if (libOf(map, maplibregl) !== maplibregl) { maplibregl = libOf(map, maplibregl); DW.useLib(maplibregl); }   // WebGL failed to start: 2D from here on
   map.touchZoomRotate.disableRotation();
   map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
   scaleCtl = new maplibregl.ScaleControl({ unit: settings.get('distance_unit') === 'mi' ? 'imperial' : 'metric' });
@@ -1045,7 +1048,7 @@ mountNav('map', $('#trace'));
 setShortcuts([['← →', 'Previous / next day or period'], ['T', 'Today'], ['A', 'All time'], ['F', 'Fit the view'], ['L', 'Layers'], ['S', 'Settings'], ['/', 'Search places'],
   ['R', 'Raw GPS points'], ['H', 'Heatmap'], ['P', 'Replay the day'], ['Space', 'Play / pause the replay'], ['↑ ↓', 'Move through the timeline'], ['Esc', 'Close, clear the selection']]);
 syncPanes(); syncTabs();
-initMap();
+await initMap();
 await applyURL();
 if (S.on.places) pp.load();
 window.trace = { S, map: () => map, select, load, loadRange, dl: () => dl, replay: () => replay, openDiaryDay, settings, setLayer, applyLayer, ml: () => ml, showTab, closePanel, openCal, closeCal, applyBase };
