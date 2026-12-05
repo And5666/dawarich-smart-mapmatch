@@ -26,7 +26,6 @@ const FLAVORS = ['light', 'dark', 'white', 'grayscale', 'black'];
 .gl2d-map .leaflet-zoom-box{width:0;height:0;box-sizing:border-box;z-index:800;border:2px dotted #38f;background:rgba(255,255,255,.5)}
 .gl2d-map.leaflet-grab{cursor:grab}.gl2d-map.leaflet-dragging,.gl2d-map.leaflet-dragging .leaflet-grab{cursor:grabbing}
 .gl2d-map .gl2d-canvas{position:absolute;left:0;top:0;pointer-events:none}
-.gl2d-map .maplibregl-marker,.gl2d-map .maplibregl-popup{will-change:auto}`;
   document.head.append(s);
 })();
 
