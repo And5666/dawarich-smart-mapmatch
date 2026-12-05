@@ -6,6 +6,10 @@ MapLibre layer definitions) when WebGL is missing or MapLibre fails to start. A 
 itself showed an empty box and a console error in such a browser."""
 import os
 import re
+import shutil
+import subprocess
+
+import pytest
 
 WEB = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web"))
 SKIP_DIRS = {"lib", "vendor", "node_modules"}
@@ -76,3 +80,10 @@ def test_2d_map_has_every_method_the_pages_call():
     missing = {n: f for n, f in used.items() if n not in defined}
     assert len(used) > 30, used                                      # the scan sees the map calls at all
     assert not missing, "pages call these map methods, the 2D map (shell/map2d.js) lacks them: %s" % missing
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="no node")
+def test_2d_map_modules_parse():
+    for f in ("shell/map2d.js", "shell/maplib.js", "dw/adapter/maplibre-gl.js"):
+        r = subprocess.run(["node", "--check", os.path.join(WEB, f)], capture_output=True, text=True)
+        assert r.returncode == 0, f + ": " + r.stderr[-400:]
