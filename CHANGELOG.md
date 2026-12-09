@@ -1,5 +1,37 @@
 # Changes
 
+## 2.14.0
+
+A redesign of the Trace app, and accounts in place of the shared password.
+
+- **Design.** One language across every page: warm paper surfaces, ink as the interactive colour, a hairline between
+  rows instead of nested cards and shadows, and colour kept for meaning. The travel palette is the one the old
+  mapmatch portal used, defined once as `--m-*` in `web/theme.css`: walking orange, cycling green, driving blue, train
+  violet, stopped grey, kept-GPS red. A line, a chip and a chart bar that both mean "cycling" are now the same green.
+- **Navigation.** Map, Trips, Insights, Places, then Matching, set apart because it is a work surface. Points, notes and
+  import / export moved into the account menu. A drawer on phones, a help dialog, and `?theme=light|dark` for links.
+- **Accounts and a household.** `server/trace/accounts.py` (new) holds scrypt password hashes, server-side sessions
+  (the cookie carries a random token, the database only its SHA-256), per-device revoke, sign out everywhere, roles
+  (owner, member, viewer), and a household with single-use invite codes and a per-member sharing preference
+  (everything, stays and trips only, nothing) with an optional expiry. `auth.py` is rewritten around it and keeps the
+  old path: with `TRACE_PASSWORD` and no account, sign in with the password and the page offers to claim the server as
+  the owner account. Sessions for other devices, and every account route, are under `/api/auth`.
+- **Sign-in page.** One page that shapes itself: first-run setup, email and password, the legacy password then the
+  claim, or join a household from an `?invite=` link.
+- **Map.** All time is a switch inside the period panel rather than a button beside the date. The floating legend is
+  gone: the colour key lives in the panel and the day's mode chips carry the colour. The Layers tab is a list of
+  switches, each with a sentence saying what it draws. On a phone the period control is one bar across the top and
+  the tools are one row under it, so nothing overlaps the map anymore.
+- **Map matcher.** Clicking a journey opens an inspector built around the part that is wrong: a route ribbon of the
+  recorded fixes and the matched pieces (coloured by mode, holes hatched) that you drag across to select a stretch or
+  click to select a piece, on the ribbon or on the map. What you can do depends on what is selected, the deep
+  controls sit behind one disclosure, and undo is always one click.
+- **Settings.** Nine sections instead of five thin tabs, each reporting what the server is doing: Account, Household,
+  Devices, Integrations (Valhalla and Photon with a live reachability check, basemap, time zone, public URL), Matching
+  (engine version and the defaults that decide how journeys are matched), Jobs (background pass, last result, next run,
+  and the long actions with progress), Data, Map and About. Values set by the environment say so rather than offering
+  an input that would do nothing.
+
 ## 2.13.4
 
 Stop links follow the trip's own roads. A trip's line was joined to the dot of the stay either side by a walking

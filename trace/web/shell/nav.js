@@ -70,6 +70,12 @@ function themeInfo() {
   return { mode, icon: mode === 'dark' ? 'moon' : mode === 'light' ? 'sun' : 'auto', label: mode.charAt(0).toUpperCase() + mode.slice(1) };
 }
 
+/* Who the map can show. The household exists and enforces sharing on the raw-fix endpoints (points, day, range,
+   track, counts, now, devices, heat, export), but the derived layers are still install-wide, so switching person
+   would filter half the page and not the other half. Until the layers carry an owner, the switcher stays off and
+   the household is managed in Settings > Household. Flip this when the layers filter. */
+const PEOPLE_FILTERING = false;
+
 /* who is looking, and who the map is showing. Both are best effort: an install with no accounts (or a server
    that has not been upgraded yet) simply gets a plain bar. */
 const VIEWER_KEY = 'trace.who';   // '' = everyone in the household, otherwise the account id
@@ -140,7 +146,7 @@ async function hydrate(nav, active) {
       <button role="menuitem" type="button" data-act="signout">${svg('logout')}<span>Sign out</span></button>
     </div>`;
 
-  if (people.length > 1) {
+  if (PEOPLE_FILTERING && people.length > 1) {
     const cur = who();
     const box = nav.querySelector('#tn-people');
     box.hidden = false;

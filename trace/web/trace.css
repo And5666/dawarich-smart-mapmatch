@@ -382,3 +382,30 @@ svg.w-3,svg.w-4{flex:none}
 .layer-row__icon{display:inline-flex;margin-right:8px;vertical-align:-3px;color:var(--text-3)}
 .layer-row__icon svg{width:16px;height:16px}
 .layer-row .set-row__label{display:inline-flex;align-items:center}
+/* on a phone the switch stays beside the label: ten rows with the switch under the text would be a page of scrolling */
+@media (max-width:640px){
+  .layer-row{flex-wrap:nowrap;align-items:flex-start;gap:var(--s3)}
+  .layer-row .set-row__ctl{width:auto;flex:none;padding-top:1px}
+  .layer-list__group{padding:0 var(--s3)}
+  .layer-row{padding-left:var(--s3);padding-right:var(--s3)}
+}
+
+/* ---- the map's Settings tab wears the same controls as the Settings page ---- */
+#mapsettings .tl-toggle{width:38px;height:22px;background:var(--line-strong);box-shadow:none}
+#mapsettings .tl-toggle::before{top:3px;left:3px;width:16px;height:16px;box-shadow:0 1px 2px rgba(0,0,0,.28),inset 0 0 0 1px var(--line-strong)}
+#mapsettings .tl-toggle:checked{background:var(--text);box-shadow:none}
+#mapsettings .tl-toggle:checked::before{transform:translateX(16px)}
+#mapsettings .tl-radio{min-height:34px}
+#mapsettings .tl-radio input[type=radio]{accent-color:var(--text);width:15px;height:15px}
+#mapsettings .tl-range{accent-color:var(--text);height:18px}
+#mapsettings .tl-color{width:34px;height:26px;padding:2px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface-1)}
+#mapsettings .tl-select{min-height:36px;background-color:var(--surface-1)}
+#mapsettings .set-help{margin:6px 0 0;font-size:var(--t-xs);line-height:1.45;color:var(--text-3)}
+#mapsettings section{margin-bottom:var(--s5)}
+#mapsettings .set-section__title{font:500 var(--t-label)/1.3 var(--font-ui);letter-spacing:.04em;text-transform:uppercase;color:var(--text-3);margin:0 0 var(--s3)}
+#mapsettings .set-section{border-top:1px solid var(--line);padding-top:var(--s4)}
+#mapsettings .set-section:first-child{border-top:0;padding-top:0}
+#mapsettings .form-control{display:grid;gap:4px;margin-bottom:var(--s4)}
+#mapsettings .set-toggle{display:flex;align-items:center;gap:var(--s4);margin-bottom:var(--s4)}
+#mapsettings .set-toggle__text{flex:1;min-width:0}
+#mapsettings .set-toggle .label-text{display:block;font:500 var(--t-sm)/1.35 var(--font-ui);color:var(--text)}

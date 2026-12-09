@@ -1,9 +1,9 @@
 # Trace
 
 Your own location history, on your own server. Trace keeps every GPS fix your phone records, works out where you stayed
-and how you moved between places, and shows it as a Dawarich-style web app: a map with a day timeline, week / month /
-all-time views, trips, places and visits, insights, points, notes, imports and exports. With a routing server it also
-snaps each journey to the roads, paths and rails you actually took, using the map-matching engine in this repository
+and how you moved between places, and shows it as a map with a day timeline, week / month / all-time views, trips,
+places, insights, and a matcher for fixing the journeys the engine got wrong. With a routing server it also snaps each
+journey to the roads, paths and rails you actually took, using the map-matching engine in this repository
 (`../mapmatch/engine`).
 
 It is the two halves of this repository joined up: the matching engine, and a Dawarich-like app around it that stores
@@ -15,18 +15,42 @@ the raw history itself instead of pushing results into a separate Dawarich.
   trips and gaps, L3 matched journeys, L4 names for stays. Rebuilding a layer marks old rows superseded, never deletes.
 - **Nothing is fetched from anywhere else** by the server or the pages: no CDN, no tile service, no analytics. Map
   tiles come from a PMTiles file you choose; place names from data shipped here or your own Photon.
+- **Accounts, not a shared password.** One owner account and a household around it: people join with an invite code,
+  and each member decides what the household sees. Sessions live on the server (the cookie holds only a random
+  token), can be revoked one by one, and carry a role: owner, member or viewer.
+
+## The web app
+
+Five sections, in the order of the work:
+
+| | |
+|---|---|
+| **Map** | the day, week, month or all time on one map, with a timeline beside it |
+| **Trips** | saved trips and the ones Trace suggests from your history |
+| **Insights** | what a year adds up to: distance, days out, months, places, countries |
+| **Places** | everywhere you have been, most visited first, with the kind of place each one is |
+| **Matching** | every journey the engine drew, worst first, and the editor for fixing one |
+
+Points, notes and import / export are housekeeping and live in the account menu. Settings has a section for each thing
+the server actually does: Account, Household, Devices, Integrations, Matching, Jobs, Data, Map and About, and each one
+reports what the server is doing now rather than only offering a box.
+
+The design is one vocabulary throughout: warm paper surfaces, ink for anything you can press, a hairline between rows,
+and colour kept for meaning. The travel colours are the ones the map has always used, defined once and shared by the
+lines, the chips and the charts: walking orange, cycling green, driving blue, train violet, stopped grey.
 
 ## Quick start
 
 Needs Docker (or Podman) with compose.
 
     cd trace
-    cp env.example .env          # set TRACE_PASSWORD and TRACE_DB_PASSWORD, and your TRACE_TZ
+    cp env.example .env          # set TRACE_DB_PASSWORD and your TRACE_TZ
     docker compose up -d --build
 
-Open <http://localhost:8095> and sign in with `TRACE_PASSWORD`. The app listens on 127.0.0.1 only; to reach it from your
-phone, put a reverse proxy with TLS in front of it (Caddy, nginx, Traefik) or use a VPN, and set `TRACE_PUBLIC_URL` to
-that address.
+Open <http://localhost:8095> and create the owner account (email + password) on first run; other people join the
+household with an invite code from Settings. On an upgrade from the old version, sign in with `TRACE_PASSWORD` and the
+page offers to turn that into the owner account. The app listens on 127.0.0.1 only; to reach it from your phone, put a
+reverse proxy with TLS in front of it (Caddy, nginx, Traefik) or use a VPN, and set `TRACE_PUBLIC_URL` to that address.
 
 The database lives in `./db`, uploaded files in `./data/uploads`. Back up both.
 
@@ -37,7 +61,7 @@ Amsterdam; import it as below.
 
 | Variable | What it does |
 |---|---|
-| `TRACE_PASSWORD` | Password for the web app (required). `TRACE_AUTH=off` instead if your proxy already does the sign-in. |
+| `TRACE_PASSWORD` | Old shared password. Only used while no account exists, e.g. to sign in and convert an existing install to the owner account. `TRACE_AUTH=off` instead if your proxy already does the sign-in. |
 | `TRACE_DB_PASSWORD` | Database password (compose passes it to both containers). |
 | `TRACE_TZ` | Time zone for days, nights and "today" (IANA name). Default: `TZ`, then UTC. |
 | `TRACE_PUBLIC_URL` | The address your phone uses; shown in Settings > Devices, and writes from it are allowed. |
@@ -45,7 +69,9 @@ Amsterdam; import it as below.
 | `TRACE_VALHALLA_URL` | Your Valhalla, for map matching. Without it journeys are drawn as recorded. |
 | `TRACE_PHOTON_URL` | Your Photon, for street names of stays. Without it stays are named after the nearest town. |
 | `TRACE_BACKGROUND_MINUTES`, `TRACE_MATCH_LIMIT` | How often new points are processed, and how many journeys per run. |
-| `TRACE_SECRET_KEY` | Optional key for the session cookie (otherwise a random key is kept in the database). |
+| `TRACE_SECRET_KEY` | Optional key for the legacy password cookie (otherwise a random key is kept in the database); account sessions do not use it. |
+| `TRACE_SESSION_DAYS` | How long a signed-in device stays signed in. Default 30. |
+| `TRACE_INVITE_HOURS` | Default lifetime of a household invite code, 1-720. Default 168 (7 days). |
 
 ## Importing your data
 
