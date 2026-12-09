@@ -33,6 +33,22 @@ app = FastAPI(title="Trace", docs_url=None, redoc_url=None, openapi_url=None)
 app.middleware("http")(auth.middleware)
 
 
+@app.middleware("http")
+async def _fresh_pages(request: Request, call_next):
+    """A page is never cached: the HTML and the modules beside it change together, and a browser that keeps one and
+    not the other draws a page that no longer exists (a review server is reloaded many times a day)."""
+    response = await call_next(request)
+    path = request.url.path
+    if response.headers.get("content-type", "").startswith("text/html"):
+        response.headers["cache-control"] = "no-store, must-revalidate"
+        for header in ("etag", "last-modified"):
+            if header in response.headers:
+                del response.headers[header]
+    elif path.endswith((".js", ".css", ".mjs")):
+        response.headers["cache-control"] = "no-cache"     # revalidate: a 304 is cheap, a stale module is not
+    return response
+
+
 @app.exception_handler(HTTPException)
 async def _http_error(request: Request, exc: HTTPException):
     """Errors carry the plain sentence as `error` (the pages show it) and as FastAPI's usual `detail`."""
