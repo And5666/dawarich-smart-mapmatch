@@ -1,4 +1,14 @@
-# Changes
+## 2.13.5
+
+A drive's straight line through buildings is not drawn, and a kept GPS line is cut at a blocked step for every mode,
+not only walk and cycle. The engine already knew how to ask the basemap; the Trace deployment now points it at one.
+
+- **`assemble.unlink`.** With a basemap, a two-point straight or join piece of a drive that runs through buildings is
+  marked `unlinked` like the walk and cycle ones, so the map shows a gap instead of a line through a house. Kept GPS
+  (raw or recorded) is cut at a step the basemap blocks for every mode; before, only walk and cycle were.
+- **Deployment.** `MAPMATCH_GROUND_PMTILES` is set to the Trace basemap (`/data/basemap.pmtiles`), so the building,
+  water and bridge checks are on. Without it every answer is still "no".
+- Tests: 1 new (a drive straight through a building is not drawn).
 
 ## 2.13.4
 

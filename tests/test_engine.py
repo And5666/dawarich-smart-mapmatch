@@ -1887,3 +1887,14 @@ def test_a_walk_stop_link_is_on_foot(fake_valhalla, monkeypatch):
     pts = track(WALK, start=offset(LAT0, LON0, 40, 0))
     match_trip(pts, None, {"stops": {"start": (LAT0, LON0)}})
     assert profiles[-1] == "pedestrian", profiles
+
+
+def test_a_drive_straight_through_buildings_is_not_drawn(monkeypatch):
+    """With a basemap, a two-point drive straight through a building is unlinked, not drawn (engine 2.13.5)."""
+    from mapmatch.engine import assemble, ground
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(ground, "blocked", lambda *a: "buildings")
+    coords = [[LAT0, LON0, T0], [LAT0 + 0.0008, LON0, T0 + 60]]
+    seg = {"mode": "drive", "pieces": [{"kind": "straight", "coords": coords, "km": 0.09, "n_in": 0}]}
+    assemble.unlink([seg])
+    assert seg["pieces"][0].get("unlinked") is True

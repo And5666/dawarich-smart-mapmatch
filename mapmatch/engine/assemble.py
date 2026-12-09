@@ -803,7 +803,7 @@ def unlink(segments: list[dict[str, Any]]) -> None:
                 d = length_m(c)
                 if p["kind"] == "straight" and d >= UNLINK_M:
                     p["unlinked"] = True
-                elif d >= BLOCK_MIN_M and len(c) == 2 and s["mode"] in ("walk", "cycle") and not p.get("kept") \
+                elif d >= BLOCK_MIN_M and len(c) == 2 and s["mode"] in ("walk", "cycle", "drive") and not p.get("kept") \
                         and ground.blocked(c[0][0], c[0][1], c[1][0], c[1][1]):
                     p["unlinked"] = True          # across water or through buildings: not drawn
                 elif d >= PROBE_MIN_M and len(c) == 2 and s["mode"] in ("walk", "cycle") and not p.get("kept"):
@@ -858,7 +858,7 @@ def unlink(segments: list[dict[str, Any]]) -> None:
             cuts = [k for k in range(len(c) - 1)
                     if (hop[k] >= CUT_M and c[k + 1][2] - c[k][2] >= CUT_S)
                     or (len(hop) >= 10 and hop[k] >= max(CUT_HOP_M, CUT_HOPS * usual))
-                    or (slow and hop[k] >= BLOCK_MIN_M and ground.blocked(c[k][0], c[k][1], c[k + 1][0], c[k + 1][1]))
+                    or (ground.available() and hop[k] >= BLOCK_MIN_M and ground.blocked(c[k][0], c[k][1], c[k + 1][0], c[k + 1][1]))
                     or (top and hop[k] >= IMPOSSIBLE_M
                         and hop[k] / max(1.0, c[k + 1][2] - c[k][2]) * 3.6 > IMPOSSIBLE_X * top)]
             if not cuts:
