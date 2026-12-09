@@ -6,9 +6,10 @@
    travel colour, holes are hatched and straight joins dotted. Drag across it to select a stretch,
    click a block (or a piece on the map) to select that piece. Nothing selected: one sentence, the
    verdict and the journey actions. Something selected: what that stretch is now, the few actions
-   that make sense, and a line saying what the next match run will change.
-   The engine is never run from here: every edit appends a match_edit row and queues the journey. Until
-   the next run has drawn it the page says "waiting for the next match run" and keeps the old line.
+   that make sense, and a line saying what saving will change.
+   Every edit appends a match_edit row and the server matches that journey again in the same request,
+   so the page redraws at once. Only when the match fails or takes too long does the page keep the old
+   line and say "waiting for the next match run": the background pass is the safety net.
    Keys: j later journey, k earlier journey, Esc back (clears a selection first), F fit, L list,
    arrows on the ribbon move the selection. Every time is in the server's time zone. */
 import { mountNav, setShortcuts } from '/shell/nav.js';
@@ -91,7 +92,7 @@ const modeList = bm => { const m = modesOf(bm); return Object.keys(m).filter(k =
 
 /* ---------------------------------------------------------------- state */
 const G = { list: [], listKey: '', loading: false, err: null, id: null, rv: false, fitKey: '', sel: false, picked: new Set(), hot: null,
-  armed: false, stale: false, selParam: null, selDone: false };
+  armed: false, stale: false, selParam: null, selDone: false, matchNote: null };
 const P = { start: '', end: '', p: '30', mode: '', show: 'all', sort: 'newest' };
 const OPT = Object.assign({ width: 'normal', halo: true, fixes: true }, (() => { try { return JSON.parse(store.get('mm-opts') || '{}'); } catch { return {}; } })());
 const WIDTH = { thin: .7, normal: 1, bold: 1.5 };
@@ -153,6 +154,7 @@ root.insertAdjacentHTML('beforeend', `
     </div>
     <div class="mm-optpop" id="optpop" role="dialog" aria-label="Map options" hidden></div>
     <div class="mm-drawbar" id="drawbar" hidden></div>
+    <div class="legend" id="legend" aria-hidden="true"></div>
   </div>
 </div>`);
 el.panel = $('#panel'); el.body = $('#panel-body'); el.head = $('#panel-head'); el.tbody = $('#tbody');
@@ -285,7 +287,7 @@ function listTop(all, vw, tot) {
       '<b class="num">' + int(look.length) + '</b><span><strong>' + (look.length === 1 ? 'needs' : 'need') + ' a look</strong><small>The line may be wrong somewhere</small></span></button>' +
       '<button type="button" class="btn primary" data-a="review">Review</button></div>';
     if (queued.length) out += '<div class="mm-needrow"><button type="button" class="mm-need" data-a="show" data-v="queued" aria-pressed="' + (P.show === 'queued') + '" title="Show only these in the list">' +
-      '<b class="num">' + int(queued.length) + '</b><span><strong>waiting for the next run</strong><small>Changed, redrawn when the engine next runs</small></span></button></div>';
+      '<b class="num">' + int(queued.length) + '</b><span><strong>waiting for the next run</strong><small>Saved while the engine was busy; the next run draws it</small></span></button></div>';
     out += '</div>';
   }
   const tk = Object.keys(totals).sort((a, b) => totals[b] - totals[a]);
@@ -296,14 +298,14 @@ function listTop(all, vw, tot) {
   out += '<div class="mm-filters">' + selectHtml('f-show', 'Show', SHOW, P.show) + selectHtml('f-sort', 'Sort', SORTS, P.sort) +
     '<details class="mm-morelist" id="mm-more"><summary class="mm-morelist__sum icon-btn" aria-label="More list actions" title="More list actions">' + svgBtn('more') + '</summary>' +
     '<div class="mm-morelist__pop">' +
-      '<p class="cap">Matching uses the engine as it is: a change is redrawn at the next match run.</p>' +
+      '<p class="cap">Matching uses the engine as it is. Your edits are matched when you save; anything the engine could not finish is left to the next run.</p>' +
       '<button type="button" data-a="matchall"' + (vw.length ? '' : ' disabled') + '>' + ic('refresh') + (G.armed ? 'Sure? Match ' + plural(Math.min(vw.length, 100), 'journey') + ' again' : 'Match the journeys in this list again…') + '</button>' +
       '<button type="button" data-a="select">' + ic('check') + 'Choose journeys to match again…</button>' +
       '<button type="button" data-a="howto">' + ic('help') + 'How this works</button>' +
     '</div></details></div>';
   out += '<details class="mm-how" id="mm-how"><summary>How this works' + chev + '</summary><div class="mm-how__body">' +
     '<p>Every line on the map is a journey Trace has drawn from your GPS. Lines are coloured by how you travelled; a warning colour means it may be wrong somewhere.</p>' +
-    '<p>Open a journey and drag across the ribbon, or click a piece on the map. Pick the right way of travelling for a stretch, say what to do with a hole, leave out a stray fix, or draw the way you really went. Nothing is deleted: every change is an entry you can undo, and the line is redrawn at the next match run.</p></div></details>';
+    '<p>Open a journey and drag across the ribbon, or click a piece on the map. Pick the right way of travelling for a stretch, say what to do with a hole, leave out a stray fix, or draw the way you really went. Nothing is deleted: every change is an entry you can undo, and the journey is matched again as soon as you save (if the engine cannot finish, it waits for the next run).</p></div></details>';
   return out;
 }
 function drawList() {
@@ -341,6 +343,17 @@ function drawList() {
   body.innerHTML = html;
   body.scrollTop = keep;
   if (back && /^(f-show|f-sort)$/.test(back)) { const n = $('#' + back); if (n) n.focus({ preventScroll: true }); }
+  drawLegend();
+}
+function drawLegend() {
+  const lg = $('#legend'); if (!lg) return;
+  if (G.id == null || !D) { lg.innerHTML = ''; return; }
+  const top = modeList(D.modes)[0] || 'unknown', colour = kindColor('matched', top);
+  lg.innerHTML = '<span><i class="mm-lg-raw"></i>Raw GPS</span>' +
+    '<span><i class="mm-lg-matched" style="--mc:' + colour + '"></i>Matched route</span>' +
+    '<span><i class="mm-dot mm-dot--dropped"></i>left out</span>' +
+    '<span><i class="mm-dot mm-dot--excl"></i>excluded</span>' +
+    '<span><i class="mm-dot mm-dot--moved"></i>moved</span>';
 }
 function renderHead() {
   if (G.id == null) {
@@ -430,15 +443,19 @@ function openHow() {
 async function rematch(ids) {
   if (!ids.length) return;
   let ok = 0;
-  for (const id of ids) { try { await postJSON('matcher/journeys/' + id + '/recalculate', {}); ok++; } catch (e) { toast(e.message || 'Could not queue'); break; } }
+  for (const id of ids) { try { await postJSON('matcher/journeys/' + id + '/recalculate', { queue: true }); ok++; } catch (e) { toast(e.message || 'Could not queue'); break; } }
   if (ok) { toast(plural(ok, 'journey') + ' queued for the next match run'); G.stale = true; await loadList(); drawList(); pushToMap(); }
 }
 
 /* ---------------------------------------------------------------- one journey */
+function applyDetail(d) {
+  D = d; D.t0ms = Date.parse(d.t0); D.t1ms = Date.parse(d.t1);
+  if (G.id !== d.id) { G.id = d.id; history.replaceState(null, '', urlOf()); }      // a newer run replaced the journey: follow it
+  return d;
+}
 async function fetchJourney(id, keep) {
   const d = await getJSON('matcher/journeys/' + encodeURIComponent(id));
-  D = d; D.t0ms = Date.parse(d.t0); D.t1ms = Date.parse(d.t1);
-  if (d.id !== +id) { G.id = d.id; history.replaceState(null, '', urlOf()); }      // a newer run replaced the journey: follow it
+  applyDetail(d);
   if (!keep) { S.piece = null; S.range = null; S.fix = null; }
   return d;
 }
@@ -446,6 +463,7 @@ function openJourney(id, rv) { endDraw(); go({ id, rv: !!rv }); route(); }
 function back() { endDraw(); go({ id: null, rv: false }); route(); }
 async function showJourney() {
   const id = G.id;
+  G.matchNote = null;
   document.title = 'Journey · Matching · Trace';
   renderHead();
   el.body.innerHTML = '<div class="mm-load" aria-hidden="true"><div class="ld"></div><div class="ld"></div><div class="ld"></div></div>';
@@ -540,7 +558,7 @@ function nowInfo(tg) {
 function restHtml() {
   const v = verdict(D);
   return '<section class="mm-ctx" aria-label="This journey">' +
-    '<p class="mm-lead">Drag a stretch on the ribbon, or click a piece on the map.</p>' +
+    '<p class="mm-lead">Drag a stretch on the ribbon, click a piece on the map, or click a fix and drag it to where you really were.</p>' +
     '<p class="mm-verdict"><i class="mm-vdot ' + v.tone + '" aria-hidden="true"></i><span>' + v.text + '</span></p>' +
     '<div class="mm-actions">' +
       '<button type="button" class="btn primary" data-a="looksright" aria-pressed="' + D.checked + '">' + ic('check') + (D.checked ? 'Checked' : 'Looks right') + '</button>' +
@@ -555,11 +573,11 @@ function selHtml() {
   const keepN = keptInRange(tg.t0, tg.t1);
   const splitOk = tg.t0 > D.t0ms / 1000 + 30 && tg.t0 < D.t1ms / 1000 - 30;
   const def = info.hole
-    ? 'Keeping or routing this hole queues the journey; it is redrawn at the next match run.'
-    : 'Changing this stretch queues the journey; it is redrawn at the next match run.';
-  const gapText = { keep: 'Leaving this hole as it is queues the journey; it stays a hole at the next match run.',
-    route: 'Routing across this hole queues the journey; it is redrawn with a route at the next match run.',
-    force: 'Forcing a route across this hole queues the journey; it is redrawn with a route at the next match run.' };
+    ? 'Keeping or routing this hole matches the journey again as soon as you save.'
+    : 'Changing this stretch matches the journey again as soon as you save.';
+  const gapText = { keep: 'Leaving this hole as it is: the journey is matched again as soon as you save, and stays a hole.',
+    route: 'Routing across this hole: the journey is matched again as soon as you save.',
+    force: 'Forcing a route across this hole: the journey is matched again as soon as you save.' };
   return '<section class="mm-ctx mm-ctx--sel" aria-label="Selected stretch">' +
     '<div class="mm-selhead">' +
       '<p class="mm-selwhen"><b>' + clock(tg.t0 * 1000) + '–' + clock(tg.t1 * 1000) + '</b><span class="num">' + (kmSel != null ? km(kmSel) + ' km' : '') + '</span></p>' +
@@ -568,7 +586,7 @@ function selHtml() {
     '<p class="mm-selnow"><i class="mm-kdot ' + info.quality + '" style="--kc:' + info.color + '" aria-hidden="true"></i><span><b>' + esc(info.title) + '</b> <span class="muted">' + esc(info.detail) + '</span></span></p>' +
     '<div class="mm-modrow" role="group" aria-label="How you travelled on this stretch">' +
       EDIT_MODES.map(m => '<button type="button" class="mode" data-a="mode" data-m="' + m + '" style="--mc:var(--' + MODE_VAR(m).slice(2) + ')" aria-pressed="' + (mode === m) + '" data-pv="' +
-        esc((m === 'raw' ? 'As recorded' : MODE_TEXT(m)) + ' for ' + clock(tg.t0 * 1000) + '–' + clock(tg.t1 * 1000) + ': queued, redrawn at the next match run.') + '">' + MODE_TEXT(m) + '</button>').join('') +
+        esc((m === 'raw' ? 'As recorded' : MODE_TEXT(m)) + ' for ' + clock(tg.t0 * 1000) + '–' + clock(tg.t1 * 1000) + ': matched again as soon as you save.') + '">' + MODE_TEXT(m) + '</button>').join('') +
     '</div>' +
     (info.hole ? '<div class="mm-gaprow" role="group" aria-label="How to handle the hole">' +
       '<button type="button" class="btn sm" data-a="gap" data-g="keep" data-pv="' + esc(gapText.keep) + '">Keep the gap</button>' +
@@ -576,9 +594,9 @@ function selHtml() {
       '<button type="button" class="btn sm" data-a="gap" data-g="force" data-pv="' + esc(gapText.force) + '">Force a route</button>' +
     '</div>' : '') +
     '<div class="mm-actions">' +
-      '<button type="button" class="btn sm" data-a="draw" data-pv="Drawing this stretch by hand: queued, the clicked line replaces the recorded points at the next match run.">' + ic('pen') + 'Draw this stretch</button>' +
-      '<button type="button" class="btn sm" data-a="split"' + (splitOk ? '' : ' disabled') + ' title="' + (splitOk ? 'Split the journey at the start of this stretch' : 'Select a stretch away from the start of the journey') + '" data-pv="Splitting the journey here: queued; it is redrawn as two journeys at the next match run.">' + ic('scissors') + 'Split here</button>' +
-      (keepN ? '<button type="button" class="btn sm danger" data-a="exclude" data-pv="Leaving out ' + plural(keepN, 'fix', 'fixes') + ': queued, the line is redrawn without them at the next match run.">Leave out ' + plural(keepN, 'fix', 'fixes') + '</button>' : '') +
+      '<button type="button" class="btn sm" data-a="draw" data-pv="Drawing this stretch by hand: the clicked line replaces the recorded points and the journey is matched again as soon as you save.">' + ic('pen') + 'Draw this stretch</button>' +
+      '<button type="button" class="btn sm" data-a="split"' + (splitOk ? '' : ' disabled') + ' title="' + (splitOk ? 'Split the journey at the start of this stretch' : 'Select a stretch away from the start of the journey') + '" data-pv="Splitting the journey here: it is matched again as two journeys as soon as you save.">' + ic('scissors') + 'Split here</button>' +
+      (keepN ? '<button type="button" class="btn sm danger" data-a="exclude" data-pv="Leaving out ' + plural(keepN, 'fix', 'fixes') + ': the journey is matched again without them as soon as you save.">Leave out ' + plural(keepN, 'fix', 'fixes') + '</button>' : '') +
     '</div>' +
     '<p class="mm-preview" id="mm-preview" data-def="' + esc(def) + '">' + esc(def) + '</p>' +
   '</section>';
@@ -586,21 +604,22 @@ function selHtml() {
 function fixHtml() {
   const f = fixById(S.fix); if (!f) return restHtml();
   const [, t, , , acc, speed, kept, why] = f;
+  const moved = f[8] === 1;
   const splitOk = t > D.t0ms / 1000 + 30 && t < D.t1ms / 1000 - 30;
   const state = kept ? 'Kept' : (why === 'excluded' ? 'Left out by hand' : 'Left out automatically');
   const detail = kept ? 'used to draw this journey' : (REASON_HELP[why] || why || 'left out');
-  const def = kept ? 'Leaving this fix out queues the journey; the line is redrawn without it at the next match run.'
-    : why === 'excluded' ? 'Bringing this fix back queues the journey; the line is redrawn with it at the next match run.'
-    : 'The engine drops this fix automatically; it will not use it.';
+  const def = kept ? 'Drag this fix on the map to where you really were; letting go moves it and matches the journey again.'
+    : 'This fix is already left out, so the engine does not use it. You can still move it and bring it back below.';
   return '<section class="mm-ctx mm-ctx--fix" aria-label="Selected fix">' +
     '<div class="mm-selhead"><p class="mm-selwhen"><b>Fix ' + f[0] + '</b><span class="num">' + clock(t * 1000) + '</span></p>' +
       '<button type="button" class="icon-btn" data-a="clear" aria-label="Clear the selection" title="Clear the selection (Esc)">' + icon('x') + '</button></div>' +
     '<p class="mm-selnow"><i class="mm-kdot ' + (kept ? 'good' : 'crit') + '" aria-hidden="true"></i><span><b>' + state + '</b> <span class="muted">' + esc(detail) + '</span></span></p>' +
-    '<p class="mm-fixmeta num">Accuracy ' + (acc != null ? int(acc) + ' m' : 'unknown') + (speed != null ? ' · ' + (speed * 3.6).toFixed(1) + ' km/h' : '') + '</p>' +
+    '<p class="mm-fixmeta num">Accuracy ' + (acc != null ? int(acc) + ' m' : 'unknown') + (speed != null ? ' · ' + (speed * 3.6).toFixed(1) + ' km/h' : '') +
+      (moved ? ' <span class="st warn"><i class="dot"></i>moved by you</span>' : '') + '</p>' +
     '<div class="mm-actions">' +
-      (kept ? '<button type="button" class="btn sm danger" data-a="fix" data-ex="true" data-pv="Leaving this fix out: queued, the line is redrawn without it at the next match run.">Leave this fix out</button>'
-        : why === 'excluded' ? '<button type="button" class="btn sm" data-a="fix" data-ex="false" data-pv="Bringing this fix back: queued, the line is redrawn with it at the next match run.">Bring this fix back</button>' : '') +
-      '<button type="button" class="btn sm" data-a="split"' + (splitOk ? '' : ' disabled') + ' data-pv="Splitting the journey here: queued; it is redrawn as two journeys at the next match run.">' + ic('scissors') + 'Split the journey here</button>' +
+      (kept ? '<button type="button" class="btn sm danger" data-a="fix" data-ex="true" data-pv="Leaving this fix out: the journey is matched again as soon as you save.">Leave this fix out</button>'
+        : why === 'excluded' ? '<button type="button" class="btn sm" data-a="fix" data-ex="false" data-pv="Bringing this fix back: the journey is matched again as soon as you save.">Bring this fix back</button>' : '') +
+      '<button type="button" class="btn sm" data-a="split"' + (splitOk ? '' : ' disabled') + ' data-pv="Splitting the journey here: it is matched again as two journeys as soon as you save.">' + ic('scissors') + 'Split the journey here</button>' +
       '<button type="button" class="btn sm" data-a="center">' + icon('map') + 'Centre on the map</button>' +
     '</div><p class="mm-preview" id="mm-preview" data-def="' + esc(def) + '">' + esc(def) + '</p></section>';
 }
@@ -647,8 +666,8 @@ function piecesHtml() {
           '<span class="mm-prow__kind" title="' + esc(KIND_HELP[p.kind] || '') + '">' + (KIND_LABEL[p.kind] || p.kind) + '</span>' +
           '<span class="mm-prow__km num">' + (p.km != null ? km(p.km) + ' km' : '') + '</span>' +
         '</button>' +
-        (hole ? '<span class="mm-prow__acts"><button type="button" class="btn sm" data-a="gappiece" data-g="keep" data-i="' + i + '" data-pv="Leaving this hole as it is queues the journey; it stays a hole at the next match run.">Keep</button>' +
-          '<button type="button" class="btn sm" data-a="gappiece" data-g="' + (p.kind === 'unlinked' ? 'force' : 'route') + '" data-i="' + i + '" data-pv="Routing this hole queues the journey; it is redrawn with a route at the next match run.">Route</button></span>' : '') +
+        (hole ? '<span class="mm-prow__acts"><button type="button" class="btn sm" data-a="gappiece" data-g="keep" data-i="' + i + '" data-pv="Leaving this hole as it is: matched again as soon as you save.">Keep</button>' +
+          '<button type="button" class="btn sm" data-a="gappiece" data-g="' + (p.kind === 'unlinked' ? 'force' : 'route') + '" data-i="' + i + '" data-pv="Routing this hole: matched again with a route as soon as you save.">Route</button></span>' : '') +
       '</li>';
     }).join('') + '</ol></details>';
 }
@@ -687,7 +706,7 @@ function moreHtml() {
         switchRow('showfixes', OPT.fixes, 'Show the GPS fixes', 'Draw the kept, left-out and excluded fixes on the map.') +
         switchRow('onlydrop', S.only, 'Only the ones left out', 'Hide the kept fixes and show what the engine did not use.') +
       '</div>' +
-      '<p class="mm-hint">On the map a kept fix is ink, a fix the engine left out is red, and one you excluded by hand is hollow.</p>' +
+      '<p class="mm-hint">On the map the ink line and the round points are the raw recorded track; the thinner coloured line is the matched route. A fix the engine left out is red, one you excluded by hand is hollow, and one you moved has an amber ring.</p>' +
       (why.length ? '<h3 class="mm-h3">Why it was flagged</h3><ul class="mm-whylist">' + why.slice(0, 6).map(([t, a, b]) =>
         '<li><span>' + t + '</span>' + (a != null ? '<button type="button" class="btn sm" data-a="span" data-t0="' + a + '" data-t1="' + b + '">Show</button>' : '') + '</li>').join('') + '</ul>' : '') +
       '<h3 class="mm-h3">Export</h3><div class="mm-actions mm-actions--tight">' +
@@ -703,8 +722,9 @@ function moreHtml() {
 }
 function waitHtml() {
   if (!D.queued) return '';
+  const why = G.matchNote ? 'Could not match it now: ' + G.matchNote + '. ' : '';
   return '<div class="mm-wait" role="status"><span class="mm-wait__dot" aria-hidden="true"></span><div><b>Waiting for the next match run</b>' +
-    '<span>Your change is saved. The map and ribbon still show the last drawn line; it is redrawn after the next run.</span></div>' +
+    '<span>' + esc(why) + 'Your change is saved. The map and ribbon still show the last drawn line; it is redrawn after the next run.</span></div>' +
     '<button type="button" class="btn sm" data-a="reload">Reload</button></div>';
 }
 function reviewHtml() {
@@ -715,7 +735,7 @@ function reviewHtml() {
 }
 function bodyHtml() {
   return '<div class="mm-body">' + ribbonHtml() + waitHtml() + reviewHtml() +
-    (S.piece != null || S.range ? selHtml() : S.fix != null ? fixHtml() : restHtml()) +
+    (S.fix != null ? fixHtml() : (S.piece != null || S.range) ? selHtml() : restHtml()) +
     piecesHtml() + moreHtml() +
     '<div class="mm-live" id="mm-live" role="status" aria-live="polite"></div></div>';
 }
@@ -740,12 +760,13 @@ function render() {
   if (ribbonFocused) { const r = $('#mm-ribbon'); if (r) r.focus({ preventScroll: true }); }
   else if (fs) { const n = body.querySelector(fs); if (n) n.focus({ preventScroll: true }); }
   announce();
+  drawLegend();
 }
 function announce() {
   const live = $('#mm-live'); if (!live || !D) return;
   const tg = target();
   if (tg) live.textContent = 'Selected ' + clock(tg.t0 * 1000) + ' to ' + clock(tg.t1 * 1000) + ', ' + km(tg.kind === 'piece' ? (D.pieces[tg.piece].km || 0) : rangeInfo(tg.t0, tg.t1).km) + ' km.';
-  else if (S.fix != null) { const f = fixById(S.fix); live.textContent = f ? 'Selected fix ' + f[0] + ' at ' + clock(f[1] * 1000) + '.' : ''; }
+  else if (S.fix != null) { const f = fixById(S.fix); live.textContent = f ? 'Selected fix ' + f[0] + ' at ' + clock(f[1] * 1000) + ', on the stretch around it.' : ''; }
   else live.textContent = '';
 }
 const liveEdits = () => (D.history || []).filter(e => e.kind !== 'revoke' && !e.revoked_by);
@@ -766,6 +787,7 @@ function describe(e) {
     case 'snap': return v.snap ? 'Detailed tracks snap to the map' : 'Detailed tracks kept as recorded';
     case 'split': return 'Journey split · ' + clock(Date.parse(e.t0));
     case 'fix_flag': return (v.excluded ? 'Left out ' : 'Brought back ') + plural((v.ids || []).length, 'fix', 'fixes');
+    case 'fix_move': return 'Fix ' + (v.fix_id != null ? v.fix_id : '?') + ' moved · ' + clock(Date.parse(e.t0));
     case 'checked': return v.checked === false ? 'Flagged again' : 'Marked checked (looks right)';
     case 'lock': return v.locked === false ? 'Unlocked' : 'Locked: never matched again';
     case 'recalc': return 'Match again requested';
@@ -798,8 +820,9 @@ function selectRange(t0, t1) {
 }
 function selectFix(id) {
   const f = fixById(id); if (!f) return;
-  S.fix = id; S.piece = null; S.range = null;
-  if (MAP) { MAP.fix = id; MAP.sel = null; MAP.range = null; MAP.apply(); }
+  const i = pieceAtTime(f[1]), sp = i != null ? pieceSpan(i) : [f[1], f[1] + 1];
+  S.fix = id; S.piece = null; S.range = sp;
+  if (MAP) { MAP.fix = id; MAP.sel = null; MAP.range = S.range; MAP.apply(); }
   render();
 }
 function clearSel() {
@@ -811,16 +834,30 @@ function sync() {
   if (MAP) { MAP.sel = S.piece; MAP.range = S.range; MAP.fix = S.fix; MAP.showFixes = OPT.fixes; MAP.only = S.only; MAP.hide = S.hide; MAP.apply(); }
   render();
 }
-async function act(name, body, msg, { queues = true, then } = {}) {
+async function act(name, body, msg, { queues = true, then, queue = false } = {}) {
   if (S.saving) return;
   S.saving = true;
+  const keep = target(), keepFix = S.fix;
   try {
-    await postJSON('matcher/journeys/' + D.id + '/' + name, body || {});
-    await fetchJourney(D.id, true);
+    const r = await postJSON('matcher/journeys/' + D.id + '/' + name, { ...(body || {}), ...(queue ? { queue: true } : {}) });
+    if (r && r.detail) applyDetail(r.detail); else await fetchJourney(D.id, true);
     if (MAP) MAP.setData(D, { fit: false });
     G.stale = true;
+    // point the inspector at the same stretch (or fix) after the line was drawn again
+    if (S.fix != null) { if (!fixById(S.fix)) { S.fix = null; S.range = null; } }
+    else if (name === 'split') { S.range = null; S.piece = null; }
+    else if (keep) { S.range = [keep.t0, keep.t1]; S.piece = null; }
+    const matched = (r && r.matched) || null;
+    // the reason must be set before the body renders, so the waiting notice can carry it
+    G.matchNote = matched && matched.attempted && !matched.ok ? (matched.error || 'the engine did not answer') : null;
     sync();
-    toast((msg || 'Saved') + (queues ? ' · waiting for the next match run' : ''));
+    if (queue || !matched || !matched.attempted) {
+      toast((msg || 'Saved') + (queues ? ' · queued for the next match run' : ''));
+    } else if (matched.ok) {
+      toast((msg ? msg + ' · ' : '') + 'matched and redrawn' + (matched.secs ? ' in ' + matched.secs + 's' : ''));
+    } else {
+      toast('Could not match it now; queued for the next match run');
+    }
     if (then) then();
   } catch (e) { toast(e.message || 'Could not save'); }
   finally { S.saving = false; }
@@ -917,7 +954,7 @@ function hoverPiece(i, ll) {
 }
 
 /* ---- contextual actions ---- */
-el.body.addEventListener('click', async e => {
+async function onJourneyClick(e) {
   const b = e.target.closest('[data-a]'); if (!b) return;
   const a = b.dataset.a;
   if (a === 'back') return back();
@@ -939,11 +976,13 @@ el.body.addEventListener('click', async e => {
   if (a === 'draw' && tg && !S.draw) return startDraw(tg);
   if (a === 'fix' && S.fix != null) return act('fixes', { ids: [S.fix], excluded: b.dataset.ex === 'true' }, b.dataset.ex === 'true' ? 'Fix left out' : 'Fix brought back');
   if (a === 'looksright') { const nxt = G.rv ? nextReview() : null; return act('checked', { checked: true }, 'Marked checked', { queues: false, then: () => { if (nxt) openJourney(nxt.id, true); } }); }
-  if (a === 'recalc') return act('recalculate', {}, 'Queued for the next match run', { queues: false });
+  if (a === 'recalc') return act('recalculate', {}, 'Matched again');
   if (a === 'revert') return act('revert', {}, 'Putting your recorded points back');
   if (a === 'prev') { const id = nav().prev; if (id) openJourney(id, G.rv); return; }
   if (a === 'next') { const id = nav().next; if (id) openJourney(id, G.rv); return; }
-});
+}
+el.body.addEventListener('click', onJourneyClick);
+el.head.addEventListener('click', onJourneyClick);   // back, undo and the earlier/later buttons live in the header
 el.body.addEventListener('change', e => {
   const b = e.target.closest('[data-a]'); if (!b || !D || G.id == null) return;
   if (b.dataset.a === 'strict') return act('strict', { strict: b.checked }, b.checked ? 'Strict matching on' : 'Back to normal matching', { queues: false });
@@ -982,12 +1021,17 @@ async function saveDraw() {
   if (!S.draw || S.saving || !MAP || !MAP.draw || MAP.draw.pts.length < 2) return;
   const d = S.draw, pts = MAP.draw.pts.slice();
   S.saving = true;
-  try { await postJSON('matcher/journeys/' + D.id + '/draw', { t0: d.t0, t1: d.t1, points: pts }); }
+  let r = null;
+  try { r = await postJSON('matcher/journeys/' + D.id + '/draw', { t0: d.t0, t1: d.t1, points: pts }); }
   catch (e) { S.saving = false; return toast(e.message || 'Could not save the drawing'); }
   S.saving = false; S.draw = null; MAP.endDraw(); if (phone()) window.mmSheet.set('s-half'); drawBar();
   S.range = null; S.piece = null;
-  await fetchJourney(D.id, true); MAP.setData(D, { fit: false }); sync(); G.stale = true;
-  toast('Drawing saved · waiting for the next match run');
+  if (r && r.detail) applyDetail(r.detail); else await fetchJourney(D.id, true);
+  MAP.setData(D, { fit: false }); G.stale = true;
+  G.matchNote = r && r.matched && r.matched.ok ? null : ((r && r.matched && r.matched.error) || 'the engine did not answer');
+  sync();
+  if (r && r.matched && r.matched.ok) toast('Drawing saved · matched and redrawn');
+  else toast('Drawing saved · queued for the next match run');
 }
 $('#drawbar').addEventListener('click', e => {
   const b = e.target.closest('[data-d]'); if (!b) return;
@@ -1045,6 +1089,7 @@ async function route() {
     onPiece: i => mapPiece(i),
     onPieceHover: (i, ll) => hoverPiece(i, ll),
     onFix: fid => selectFix(fid),
+    onFixMove: (id, lat, lon) => act('move', { fix_id: id, lat, lon }, 'Fix moved'),
     onRoute: id => openJourney(id),
     onDraw: () => drawBar(),
     onHover: (id, ll) => { setHot(id); if (id == null) { hover(null); return; } const j = G.list.find(x => x.id === id); if (j) hover(j, ll); },
@@ -1059,5 +1104,7 @@ async function route() {
   };
   try { await MAP.init(); applyOpts(); } catch (e) { $('#map').innerHTML = '<div class="mm-map__err">The map could not start (' + esc(e.message) + '). The list and inspector still work.</div>'; MAP = null; }
   if (phone()) window.mmSheet.set('s-half');
+  /* small pointer for tests and for anyone poking at the page: only with ?debug=1 */
+  if (new URLSearchParams(location.search).has('debug')) window.traceMatcher = { map: () => MAP, detail: () => D, selectFix: id => selectFix(id), selectPiece: i => selectPiece(i), act: (n, b, m) => act(n, b, m) };
   route();
 })();

@@ -272,3 +272,19 @@ details[open] > summary > .mm-chev { transform: rotate(180deg); }
   .mm .map-period { width: auto; max-width: none; }
   .mm .period-picker { flex: 1; }
 }
+
+/* ---- the journey legend: the two lines need a key, so one quiet strip sits bottom-left ---- */
+.mm .legend { position: absolute; z-index: 4; left: 74px; bottom: 14px; display: flex; align-items: center; gap: 12px;
+  padding: 5px 10px; border: 1px solid var(--line); border-radius: var(--r-btn); background: var(--surface-1); color: var(--text-2); font-size: var(--t-xs); }
+.mm .legend:empty { display: none; }
+.mm .legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.mm .legend i { flex: none; }
+.mm .legend i.mm-lg-raw { position: relative; width: 18px; height: 2px; border-radius: 1px; background: var(--text); }
+.mm .legend i.mm-lg-raw::after { content: ""; position: absolute; left: 6px; top: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--text); }
+.mm .legend i.mm-lg-matched { width: 18px; height: 2px; border-radius: 1px; background: var(--mc, var(--m-unknown)); opacity: .7; }
+.mm .legend i.mm-dot--kept { background: var(--text); }
+.mm .legend i.mm-dot--dropped { background: var(--bad); }
+.mm .legend i.mm-dot--excl { background: var(--surface-1); border: 1.5px solid var(--text-3); }
+.mm .legend i.mm-dot--moved { background: var(--surface-1); border: 2px solid var(--warn); }
+.mm-drawbar:not([hidden]) + .legend { display: none; }
+@media (max-width: 760px) { .mm .legend { display: none; } }

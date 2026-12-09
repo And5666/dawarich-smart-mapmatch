@@ -176,8 +176,8 @@ def test_detail_fixes_with_drop_reasons_and_excluded(api):
     good = next(f for f in d["fixes"] if f[6] and f[1] > T0 + 2000)
     assert post(api, "/journeys/%d/fixes" % i, {"ids": [good[0]], "excluded": True}).status_code == 201
     d = api.get("/api/matcher/journeys/%d" % i).json()
-    assert next(f for f in d["fixes"] if f[0] == good[0])[6:] == [0, "excluded"]
-    assert d["left_out"]["excluded"] == 1 and d["queued"]
+    assert next(f for f in d["fixes"] if f[0] == good[0])[6:] == [0, "excluded", 0]   # kept, why, moved by hand
+    assert d["left_out"]["excluded"] == 1 and d["queued"] is False        # matched in the request
 
 
 @needs_db
@@ -267,17 +267,15 @@ def test_split_makes_two_journeys(api):
     i = jid(api)
     d = api.get("/api/matcher/journeys/%d" % i).json()
     mid = (d["pieces"][0]["c"][0][2] + d["pieces"][0]["c"][-1][2]) / 2
-    n = len(eng.calls)
-    assert post(api, "/journeys/%d/split" % i, {"at": mid}).status_code == 201
-    r = rerun(eng)
-    assert r["matched"] == 2 and len(eng.calls) == n + 2 and r["superseded"] == 1
+    res = post(api, "/journeys/%d/split" % i, {"at": mid}).json()
+    assert res["matched"]["ok"] and res["matched"]["matched"] == 2      # both halves matched in the request
     js = api.get("/api/matcher/journeys?start=2026-12-01&end=2026-12-01").json()["journeys"]
     assert len(js) == 2 and sum(j["n_in"] for j in js) == d["n_in"]
     assert js[1]["t1"] <= js[0]["t0"] and all(j["edits"] == 1 for j in js)             # newest first, both show the cut
-    # undo from either half joins them again
-    post(api, "/journeys/%d/undo" % js[0]["id"])
-    r = rerun(eng)
-    assert r["matched"] == 1 and len(api.get("/api/matcher/journeys?start=2026-12-01&end=2026-12-01").json()["journeys"]) == 1
+    # undo from either half joins them again (also matched there and then)
+    u = post(api, "/journeys/%d/undo" % js[0]["id"]).json()
+    assert u["matched"]["ok"] and u["matched"]["matched"] == 1
+    assert len(api.get("/api/matcher/journeys?start=2026-12-01&end=2026-12-01").json()["journeys"]) == 1
 
 
 @needs_db
@@ -465,23 +463,27 @@ def test_draw_endpoint_validates(api):
 
 @needs_db
 def test_drawn_stretch_reaches_the_engine_survives_a_rematch_and_undo_restores(api):
+    """A drawn stretch replaces the fixes under it, is matched in the request that saves it, survives a second
+    input build, and undo puts the original input back byte for byte. The result is asserted through the API: the
+    immediate match uses the server's own engine (it is not the fake the background run is given), so the engine's
+    call list is not the evidence here any more."""
     import psycopg
-    eng = seed(api)
+    seed(api)
     i = jid(api)
-    n_fixes = eng.calls[-1][0]
+    first_hash = lambda: psycopg.connect(DSN).execute("SELECT input_hash FROM layer_match WHERE superseded_at IS NULL").fetchone()[0]
+    # the reference hash comes from the server's own engine (the immediate matches use it, the seed used the fake)
+    assert post(api, "/journeys/%d/recalculate" % i).status_code == 201
+    assert post(api, "/journeys/%d/undo" % i).status_code == 201
     d = api.get("/api/matcher/journeys/%d" % i).json()
     lo = d["pieces"][0]["c"][0][2]
     t0, t1 = lo + 100, lo + 300
     pts = [[52.3801, 4.90], [52.3801, 4.902], [52.3801, 4.905]]
-    first_hash = lambda: psycopg.connect(DSN).execute("SELECT input_hash FROM layer_match WHERE superseded_at IS NULL").fetchone()[0]
     h0 = first_hash()
-    assert post(api, "/journeys/%d/draw" % i, {"t0": t0, "t1": t1, "points": pts}).status_code == 201
-    assert api.get("/api/matcher/journeys/%d" % i).json()["queued"]
-    res = rerun(eng)
-    assert res["matched"] == 1
-    n, ov, opts = eng.calls[-1]
-    assert n < n_fixes and {"t0": int(t0), "t1": int(t1), "mode": "raw"} in ov and "_drawn" not in (opts or {})
-    d = api.get("/api/matcher/journeys/%d" % i).json()
+    r = post(api, "/journeys/%d/draw" % i, {"t0": t0, "t1": t1, "points": pts})
+    assert r.status_code == 201
+    assert r.json()["matched"]["ok"] and r.json()["matched"]["matched"] == 1      # matched in the request
+    assert api.get("/api/matcher/journeys/%d" % i).json()["queued"] is False
+    d = r.json()["detail"]
     assert d["quality"]["drawn"][0]["t0"] == pytest.approx(t0, abs=1) and len(d["quality"]["drawn"]) == 1
     drawn_c = [c for p in d["pieces"] for c in p["c"] if abs(c[0] - 52.3801) < 1e-9]
     assert len(drawn_c) == 3 and [c[2] for c in drawn_c][0] == int(round(t0)) and [c[2] for c in drawn_c][-1] == int(round(t1))
@@ -489,17 +491,14 @@ def test_drawn_stretch_reaches_the_engine_survives_a_rematch_and_undo_restores(a
     assert h1 != h0
     # a second input build (the journey is matched again for another reason): the drawing is still in it, same hash
     assert post(api, "/journeys/%d/recalculate" % i).status_code == 201
-    assert rerun(eng)["matched"] == 1
     d2 = api.get("/api/matcher/journeys/%d" % i).json()
     assert len([c for p in d2["pieces"] for c in p["c"] if abs(c[0] - 52.3801) < 1e-9]) == 3 and d2["quality"]["drawn"]
-    assert eng.calls[-1][0] == n and first_hash() != h1                          # (recalc changed the hash, the drawing stayed)
+    assert first_hash() != h1                                                    # (recalc changed the hash, the drawing stayed)
     # undo the recalc, then the drawing: the original input is back, byte for byte
     assert post(api, "/journeys/%d/undo" % i).status_code == 201
-    rerun(eng)
-    assert eng.calls[-1][0] == n and first_hash() == h1
+    assert first_hash() == h1
     assert post(api, "/journeys/%d/undo" % i).json()["kind"] == "drawn"
-    assert rerun(eng)["matched"] == 1
-    assert eng.calls[-1][0] == n_fixes and "drawn" not in (api.get("/api/matcher/journeys/%d" % i).json()["quality"])
+    assert "drawn" not in (api.get("/api/matcher/journeys/%d" % i).json()["quality"])
     assert first_hash() == h0
 
 

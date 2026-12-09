@@ -1,16 +1,18 @@
 """Map matcher: look at matched journeys and correct them. Everything is append-only: an edit is a new
-match_edit row (kinds in match.py: mode, keep_gap, force_gap, route_gap, strength, snap, split, fix_flag, checked,
-lock, recalc, revert_gps, drawn: a clicked-in line for a stretch), undo is a 'revoke' row, excluding a fix is a point_flag row. Nothing here runs the engine:
-the next match run (the background pass) sees the new row (its span is newer than the last run's edit id) and
-matches the journey again, because every kind that changes the result is in the input hash (match.input_hash). Each
-write also queues a `dirty` row so the next pass picks it up.
+match_edit row (kinds in match.py: mode, keep_gap, force_gap, route_gap, strength, snap, split, fix_flag, fix_move,
+checked, lock, recalc, revert_gps, drawn: a clicked-in line for a stretch), undo is a 'revoke' row, excluding a fix
+is a point_flag row. A write matches that one journey again in the same request (the engine takes under a second for
+one journey) and answers with the new detail, so the page redraws at once. Anything the request cannot finish is
+still queued for the background pass: the row is recorded either way, and each write also queues a `dirty` row.
 
 Reads: GET /api/matcher/journeys, /journeys/{id}, /journeys/{id}/edits, /journeys/{id}/export.{gpx|geojson}.
-Writes (POST, behind guard.write_guard): /journeys/{id}/mode|split|gap|strict|snap|fixes|checked|lock|draw|undo|revert|recalculate.
+Writes (POST, behind guard.write_guard): /journeys/{id}/mode|split|gap|strict|snap|fixes|move|checked|lock|draw|undo|revert|recalculate.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from datetime import date, datetime, timedelta, timezone
 from xml.sax.saxutils import escape
 
@@ -33,6 +35,8 @@ MAX_FIXES = 20000
 SOURCE = "matcher"
 FLAGS = ("straight", "unlinked", "dropped", "low", "unchecked", "edited", "locked", "queued", "nomap")
 QUALITY_KEYS = ("unsure_frac", "raw_frac", "p95", "gap_m", "no_map_frac", "detour_line_m", "detour_hop_m")   # what the list needs to sort and say why
+IMMEDIATE_SECS = 8.0        # one journey takes well under a second; past this the background pass finishes the job
+NO_REMATCH = ("checked", "lock")     # recorded for the history, but they do not change the drawn line
 
 
 # ------------------------------------------------------------------ helpers
@@ -217,7 +221,8 @@ def list_journeys(conn, start: date, end: date, mode: str | None, status: str | 
 
 def fixes_of(conn, j: dict) -> dict:
     """The GPS fixes of a journey as L1 sees them: kept, or left out with the reason (acc, dubious, dup, still, jump,
-    jitter, or excluded = turned off by hand). [[id, epoch s, lat, lon, acc, speed, kept 1/0, reason]]"""
+    jitter, or excluded = turned off by hand), with the position the user moved them to and a moved flag:
+    [[id, epoch s, lat, lon, acc, speed, kept 1/0, reason, moved 1/0]]"""
     a, b = j["t0"], j["t1"] + timedelta(seconds=1)
     raw = layers.load(conn, a - layers.PAD, b + layers.PAD)
     why: dict = {}
@@ -229,6 +234,12 @@ def fixes_of(conn, j: dict) -> dict:
     cur = conn.execute("""SELECT f.id, extract(epoch FROM f.ts)::float8, f.lat, f.lon, f.acc, f.speed
                             FROM fix f JOIN excluded_fix x ON x.fix_id = f.id WHERE f.ts >= %s AND f.ts < %s""", (a, b))
     rows += [[i, t, la, lo_, ac, sp, 0, "excluded"] for i, t, la, lo_, ac, sp in cur.fetchall()]
+    moves = match.fix_moves(match.live_edits(conn))
+    for r in rows:
+        m = moves.get(r[0])
+        if m:
+            r[2], r[3] = m
+        r.append(1 if m else 0)
     rows.sort(key=lambda r: (r[1], r[0]))
     reasons: dict = {}
     for r in rows:
@@ -396,6 +407,29 @@ def draw(conn, jid: int, b: dict) -> dict:
     return {"edit": add_edit(conn, j, "drawn", a, z, {"t0": lo, "t1": hi, "points": clean}, "drawn")}
 
 
+def move(conn, jid: int, b: dict) -> dict:
+    """Move one fix to where it really was (append-only match_edit 'fix_move'; the raw fix row is never changed).
+    The journey's fixes are overridden when it is matched, so the raw trace and the line follow the correction,
+    and undo is the usual revoke row."""
+    j = _get(conn, jid)
+    fid, lat, lon = b.get("fix_id"), b.get("lat"), b.get("lon")
+    if not isinstance(fid, int) or isinstance(fid, bool):
+        raise Bad("fix_id must be an integer")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or v != v for v in (lat, lon)):
+        raise Bad("lat and lon must be numbers")
+    lat, lon = float(lat), float(lon)
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise Bad("lat and lon must be a real position")
+    row = conn.execute("SELECT ts FROM fix WHERE id = %s AND ts >= %s AND ts < %s",
+                       (fid, j["t0"], j["t1"] + timedelta(seconds=1))).fetchone()
+    if not row:
+        raise Bad("that fix is not in this journey")
+    t = row[0]
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return {"edit": add_edit(conn, j, "fix_move", t, t, {"fix_id": fid, "lat": round(lat, 6), "lon": round(lon, 6)}, "fix moved")}
+
+
 def undo(conn, jid: int, b: dict) -> dict:
     """Withdraw the latest edit on this journey that is still live (a revoke row; for excluded fixes also bring them back)."""
     j = _get(conn, jid)
@@ -409,8 +443,98 @@ def undo(conn, jid: int, b: dict) -> dict:
     return {"edit": eid, "undone": h["id"], "kind": h["kind"]}
 
 
-WRITES = {"mode": set_mode, "split": split, "gap": gap, "strict": strict, "snap": snap, "fixes": flag_fixes, "checked": checked,
-          "lock": lock, "draw": draw, "undo": undo, "revert": revert, "recalculate": recalculate}
+WRITES = {"mode": set_mode, "split": split, "gap": gap, "strict": strict, "snap": snap, "fixes": flag_fixes, "move": move,
+          "checked": checked, "lock": lock, "draw": draw, "undo": undo, "revert": revert, "recalculate": recalculate}
+
+
+# ------------------------------------------------------------------ match this journey now
+def _match_one(conn, jid: int) -> dict:
+    """Match the journey again in this request, with the same steps match.run() takes for one journey: the stored
+    matching defaults, the live edits (mode, gaps, strength, snap, revert, drawn lines, fix moves), the activities,
+    the stops and the input hash. Every journey now overlapping the old row is matched (a split edit makes two), the
+    old live rows are superseded only when the engine answered. A failure leaves the old line alone, so the background
+    pass can finish the job. Runs in a threadpool; returns {"ok", "matched", "error", "secs"}."""
+    from . import jobs
+    jobs.install()                               # idempotent; makes the stored defaults apply to this match too
+    settings = jobs.match_settings(conn)
+    previous = getattr(jobs._context, "settings", None)
+    jobs._context.settings = settings
+    try:
+        j = _get(conn, jid)
+        edits = match.live_edits(conn)
+        segs = match.live_segments(conn)
+        js = match.journeys(segs, [e[0] for e in edits if e[2] == "split"])
+        targets = [x for x in js if x["t0"] <= j["t1"] and j["t0"] <= x["t1"]]
+        if not targets:
+            return {"ok": False, "matched": 0, "error": "that journey is no longer one move", "secs": None}
+        acts = layers.activities(conn, None)
+        api = jobs._EngineDefaults(match.engine(), settings)
+        ev = api.ENGINE_VERSION
+        done, skipped, errors, secs = 0, 0, [], []
+        for target in targets:
+            a, b = _epoch(target["t0"]), _epoch(target["t1"])
+            ov, opts, why = match.overrides_and_options(
+                a, b, [x for x in acts if x[0] <= b and a <= x[1]], [e for e in edits if e[0] <= b and a <= e[1]])
+            if opts.get("_lock"):
+                skipped += 1                      # locked by hand: matched again only when unlocked
+                continue
+            stops = match.stops_for(segs, target)
+            if stops:
+                opts["stops"] = stops
+            fixes = match.journey_fixes(conn, target, edits)
+            drawn = opts.get("_drawn")
+            if drawn:
+                fixes = match.drawn_fixes(fixes, drawn)
+            opts = match.phone_snap(opts, fixes)
+            h = match.input_hash(ev, fixes, ov, opts)
+            t0 = time.time()
+            try:
+                out = api.match_trip(match.to_points(fixes), ov or None,
+                                     {k: v for k, v in opts.items() if k[0] != "_"} or None)
+                row = {"n_in": len(fixes), "error": None, "quality": None}
+                row.update(match.compact(out, drawn))
+                q = dict(out.get("quality") or {})
+                q["inputs"] = why
+                if drawn:
+                    q["drawn"] = [{"id": d["id"], "t0": d["t0"], "t1": d["t1"]} for d in drawn]
+                row["quality"] = q
+                row["secs"] = round(time.time() - t0, 2)
+                with conn.cursor() as cur:
+                    old = [m["id"] for m in match.live_matches(conn)
+                           if m["t0"] <= target["t1"] and target["t0"] <= m["t1"]]
+                    if old:
+                        cur.execute("UPDATE layer_match SET superseded_at = now() WHERE id = ANY(%s) AND superseded_at IS NULL", (old,))
+                    cur.execute("INSERT INTO layer_match(t0, t1, seg_ids, input_hash, engine, ver, status, n_in, km, modes, quality, "
+                                "error, result, secs) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                                (target["t0"], target["t1"], target["seg_ids"], h, ev, match.L3_VER, row["status"], row["n_in"],
+                                 row.get("km"), Jsonb(row.get("modes")), Jsonb(row.get("quality")), row["error"],
+                                 Jsonb(row.get("result")), row["secs"]))
+                conn.commit()
+                done += 1
+                secs.append(row["secs"])
+            except Exception as e:               # Valhalla down / engine bug: leave the old line, the next run retries
+                conn.rollback()
+                errors.append("%s: %s" % (type(e).__name__, str(e)[:300]))
+                if len(errors) >= 3:
+                    break
+        if not done and skipped == len(targets):
+            return {"ok": False, "matched": 0, "error": "this journey is locked, so it was not matched again", "secs": None}
+        return {"ok": done > 0, "matched": done, "error": "; ".join(errors)[:300] or None,
+                "secs": round(sum(secs), 2) if secs else None}
+    except Exception as e:
+        conn.rollback()
+        return {"ok": False, "matched": 0, "error": "%s: %s" % (type(e).__name__, str(e)[:300]), "secs": None}
+    finally:
+        jobs._context.settings = previous
+
+
+def _attempt_match(jid: int) -> dict:
+    """Run _match_one on its own pooled connection; never raises, so a saved edit always gets an answer."""
+    try:
+        with db.pool().connection() as conn:
+            return _match_one(conn, jid)
+    except Exception as e:
+        return {"ok": False, "matched": 0, "error": "%s: %s" % (type(e).__name__, str(e)[:300]), "secs": None}
 
 
 # ------------------------------------------------------------------ routes
@@ -454,7 +578,27 @@ async def get_export(jid: int, fmt: str):
 def _write_route(name: str, fn):
     async def post(jid: int, request: Request):
         b = await json_body(request)
-        return _json(await _run(lambda c: fn(c, jid, b)), 201)
+        out = await _run(lambda c: fn(c, jid, b))
+        # Match the journey again in this request, so the page can redraw at once. Checked/locked do not change the
+        # line; a batch "match these again" passes queue=true and leaves each one to the background pass.
+        want = name not in NO_REMATCH
+        if name == "undo":
+            want = out.get("kind") not in NO_REMATCH
+        if b.get("queue") is True:
+            want = False
+        matched = {"attempted": want, "ok": False, "matched": 0, "error": None, "secs": None}
+        if want:
+            try:
+                matched.update(await asyncio.wait_for(run_in_threadpool(_attempt_match, jid), timeout=IMMEDIATE_SECS))
+            except asyncio.TimeoutError:
+                matched["error"] = "the match is taking too long; the next match run will finish it"
+            except Exception as e:
+                matched["error"] = "%s: %s" % (type(e).__name__, str(e)[:200])
+        try:
+            d = await _run(lambda c: detail(c, jid))
+        except HTTPException:
+            d = None                    # a split/journey that changed shape: the page reloads and follows it
+        return _json({**out, "detail": d, "matched": matched}, 201)
     router.post("/journeys/{jid}/" + name, dependencies=[Depends(write_guard)])(post)
 
 

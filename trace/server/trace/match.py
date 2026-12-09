@@ -162,6 +162,10 @@ def overrides_and_options(t0: float, t1: float, acts, edits) -> tuple[list[dict]
             opts.setdefault("_drawn", []).append({"id": eid, "t0": lo, "t1": hi, "points": (value or {}).get("points") or []})
         elif kind == "recalc":
             opts["_recalc"] = eid
+        elif kind == "fix_move":
+            # a moved fix: the coordinates are applied in journey_fixes(); the edit goes into the options so the
+            # input hash changes and the journey is matched again (run() strips "_" keys before the engine sees them)
+            opts.setdefault("_fix_moves", []).append([eid, int((value or {}).get("fix_id", 0))])
         elif kind == "lock":
             if (value or {}).get("locked", True):
                 opts["_lock"] = True
@@ -320,9 +324,31 @@ def phone_snap(opts: dict, fixes: list[dict]) -> dict:
     return opts
 
 
-def journey_fixes(conn, j: dict) -> list[dict]:
+def fix_moves(edits) -> dict[int, tuple[float, float]]:
+    """Live fix_move edits -> {fix id: (lat, lon)}, the later edit winning. The raw fix row is never changed."""
+    out: dict[int, tuple[float, float]] = {}
+    for _e0, _e1, kind, value, _eid in edits or ():
+        if kind != "fix_move" or not value:
+            continue
+        try:
+            out[int(value["fix_id"])] = (float(value["lat"]), float(value["lon"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def apply_fix_moves(fixes: list[dict], edits=None) -> list[dict]:
+    """Override the coordinates of fixes the user moved (match_edit 'fix_move'). Only the fix dicts the journey is
+    matched from change; fix.lat / fix.lon in the database stay append-only, and undo is a revoke row."""
+    moves = fix_moves(edits)
+    if not moves:
+        return fixes
+    return [dict(f, lat=moves[f["id"]][0], lon=moves[f["id"]][1]) if f["id"] in moves else f for f in fixes]
+
+
+def journey_fixes(conn, j: dict, edits=None) -> list[dict]:
     kept, _ = layers.track(conn, j["t0"], j["t1"] + timedelta(seconds=1))
-    return kept
+    return apply_fix_moves(kept, live_edits(conn) if edits is None else edits)
 
 
 def state(conn) -> dict:
