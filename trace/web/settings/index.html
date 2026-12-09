@@ -4,26 +4,31 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f5f7fa">
+<meta name="theme-color" content="#f6f4ef">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script src="/shell/theme.js"></script>
 <title>Settings · Trace</title>
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="../shell/nav.css">
-<link rel="stylesheet" href="settings.css">
 <link rel="stylesheet" href="page.css">
 </head>
 <body>
 <main class="tset" id="tset">
-  <div class="tset__wrap">
-    <header class="tset__head">
+  <div class="shell">
+    <header class="ph">
       <h1>Settings</h1>
-      <p class="tset__src" id="tset-src" role="status"></p>
+      <p class="sub" id="set-sub">What this server is doing, and the few things you can change here.</p>
     </header>
-    <nav class="tset__tabs" aria-label="Settings sections">
-      <label class="tset__select-wrap"><span class="sr-only">Section</span><select class="tl-select" id="tset-select"></select></label>
-      <div class="tset__tablist" role="tablist" id="tset-tabs"></div>
-    </nav>
-    <div id="tset-panels"></div>
+    <div class="set-layout">
+      <div class="set-side">
+        <nav class="set-rail" id="set-rail" aria-label="Settings sections"></nav>
+        <label class="set-pick" for="set-section">
+          <span class="lab">Section</span>
+          <select id="set-section"></select>
+        </label>
+      </div>
+      <div class="set-panels" id="set-panels" aria-live="polite"></div>
+    </div>
   </div>
 </main>
 <script type="module" src="page.js"></script>

@@ -145,3 +145,117 @@ export function resetButton(keys, label = 'Reset to defaults') {
 }
 export const ALL_KEYS = Object.keys(DEFAULTS);
 export function keysOf(names) { const out = []; for (const n of names) for (const f of SECTIONS[n].fields) { out.push(f.key); if (f.type === 'routecolor') out.push('track_color', 'speed_color_scale'); } return out; }
+
+/* =====================================================================
+   The Settings page's renderer: the same SECTIONS and key names as the map's Settings tab (which keeps using
+   renderSections above), drawn as theme.css .set-group / .set-row rows: label and one line of help on the left,
+   one control on the right, one hairline between rows. Not used by the map page.
+   ===================================================================== */
+function srow(f, ctl) {
+  const row = h('div', 'set-row');
+  const text = h('div', 'set-row__text');
+  text.append(h('span', 'set-row__label', f.label));
+  if (f.help) text.append(h('span', 'set-row__help', f.help));
+  const box = h('div', 'set-row__ctl');
+  box.append(ctl);
+  row.append(text, box);
+  return row;
+}
+function sctlToggle(f, sync) {
+  const lab = h('label', 'switch');
+  const inp = h('input'); inp.type = 'checkbox'; inp.setAttribute('aria-label', f.label); inp.dataset.key = f.key;
+  if (f.gl && !hasWebGL()) {
+    inp.disabled = true;
+    lab.title = 'Needs WebGL, which this browser does not have (the map is drawn in 2D).';
+  }
+  inp.addEventListener('change', () => settings.set({ [f.key]: inp.checked }));
+  sync.push(v => { inp.checked = !!v[f.key]; });
+  lab.append(inp);
+  return lab;
+}
+function sctlSelect(f, sync) {
+  const s = h('select', 'set-select'); s.setAttribute('aria-label', f.label); s.dataset.key = f.key;
+  for (const [v, t] of f.options) { const o = h('option', null, t); o.value = v; s.append(o); }
+  s.addEventListener('change', () => settings.set({ [f.key]: s.value }));
+  sync.push(x => { s.value = x[f.key]; });
+  return s;
+}
+function sctlSegmented(f, sync) {
+  const g = h('div', 'seg-ctl'); g.setAttribute('role', 'group'); g.setAttribute('aria-label', f.label);
+  for (const [v, t] of f.options) {
+    const b = h('button', null, t); b.type = 'button'; b.dataset.value = v;
+    b.addEventListener('click', () => settings.set({ [f.key]: v }));
+    sync.push(x => { b.setAttribute('aria-pressed', String(x[f.key] === v)); });
+    g.append(b);
+  }
+  return g;
+}
+function sctlRange(f, sync) {
+  const wrap = h('div', 'set-range');
+  const inp = h('input'); inp.type = 'range'; inp.min = f.min; inp.max = f.max; inp.step = f.step;
+  inp.setAttribute('aria-label', f.label); inp.dataset.key = f.key;
+  const val = h('span', 'set-range__val num');
+  inp.addEventListener('input', () => { val.textContent = f.fmt(+inp.value); settings.set({ [f.key]: +inp.value }); });
+  sync.push(v => { inp.value = v[f.key]; val.textContent = f.fmt(+v[f.key]); });
+  wrap.append(inp, val);
+  return wrap;
+}
+/* Dawarich's track colour picker, plus Trace's colour by travel mode or by speed. One stack: the choice and its
+   preview cannot be read apart. */
+function sctlRouteColor(f, sync) {
+  const wrap = h('div', 'set-radios');
+  const g = h('div', 'set-radios__group'); g.setAttribute('role', 'radiogroup'); g.setAttribute('aria-label', f.label);
+  const name = 'rc-' + (++uid);
+  const opt = (v, text, extra) => {
+    const l = h('label', 'set-radio');
+    const r = h('input'); r.type = 'radio'; r.name = name; r.value = v;
+    r.addEventListener('change', () => { if (r.checked) settings.set({ route_color_mode: v }); });
+    sync.push(x => { r.checked = x.route_color_mode === v; });
+    l.append(r, h('span', 'set-radio__text', text));
+    if (extra) l.append(extra);
+    g.append(l);
+  };
+  const col = h('input', 'set-color'); col.type = 'color'; col.setAttribute('aria-label', 'Route colour');
+  const hex = h('span', 'set-color__hex num');
+  col.addEventListener('input', () => settings.set({ track_color: col.value, route_color_mode: 'single' }));
+  sync.push(x => { col.value = x.track_color; hex.textContent = String(x.track_color).toUpperCase(); });
+  const colorWrap = h('span', 'set-color-wrap'); colorWrap.append(col, hex);
+  opt('single', 'Single colour', colorWrap);
+  opt('mode', 'By travel mode');
+  opt('speed', 'By speed');
+  const sc = h('div', 'set-speed');
+  const bar = h('div', 'set-speed__bar');
+  const ticks = h('div', 'set-speed__ticks');
+  sync.push(x => {
+    bar.style.background = speedGradient(x.speed_color_scale);
+    const u = x.distance_unit === 'mi';
+    ticks.replaceChildren(...SPEED_TICKS(x.speed_color_scale).map((t, i, a) =>
+      h('span', null, (u ? Math.round(t * .621371) : t) + (i === a.length - 1 ? (u ? ' mph' : ' km/h') : ''))));
+  });
+  sc.append(bar, ticks);
+  wrap.append(g, sc);
+  return wrap;
+}
+const SCTL = { toggle: sctlToggle, select: sctlSelect, segmented: sctlSegmented, range: sctlRange, routecolor: sctlRouteColor };
+
+/* Render SECTIONS names into host as captions + one bordered group of rows each (the Settings page's Map section).
+   Returns { sync() } that repaints every control from the store. */
+export function renderRows(host, names) {
+  const sync = [];
+  for (const n of names) {
+    const sec = SECTIONS[n]; if (!sec) continue;
+    host.append(h('h3', 'set-sub', sec.title));
+    const group = h('div', 'set-group'); group.dataset.section = n;
+    if (sec.note) group.append(h('p', 'set-note', sec.note));
+    for (const f of sec.fields) {
+      const ctl = SCTL[f.type](f, sync);
+      const row = srow(f, ctl);
+      if (f.type === 'routecolor') row.classList.add('set-row--stack');
+      group.append(row);
+    }
+    host.append(group);
+  }
+  const paint = () => { const v = settings.all(); for (const fn of sync) fn(v); };
+  paint(); settings.on(paint);
+  return { sync: paint };
+}
