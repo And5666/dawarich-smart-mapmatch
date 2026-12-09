@@ -13,11 +13,9 @@
   --pc:var(--on-accent);     /* primary-content */
   --in:var(--accent);        /* info */
   --su:var(--ok); --wa:var(--warn); --er:var(--bad); --erc:var(--on-accent);
-  --visit-marker:var(--c1);  /* Dawarich: #38bdf8 (sky); nearest theme token */
+  --visit-marker:var(--m-stay);  /* a visit is a stay, so it wears the stay colour */
   --rounded-box:var(--r-btn);
-  /* mode colours (colour-by-mode setting, legend) point at the shared chart tokens */
-  --m-walk:var(--c6); --m-cycle:var(--c1); --m-drive:var(--c2); --m-train:var(--c7); --m-flight:var(--c5);
-  --m-unknown:var(--c-neutral); --m-raw:var(--c-neutral);
+  /* mode colours come from theme.css (the old mapmatch palette): every page agrees on them */
   --panel-w:400px;
 }
 
@@ -137,59 +135,84 @@ svg.w-3,svg.w-4{flex:none}
 .timeline-diary-open{display:flex;justify-content:flex-end;padding:4px .5rem 0}
 .timeline-diary-head:focus-visible{outline:2px solid var(--p);outline-offset:-2px}
 
-/* ---- the map's period picker (Dawarich map-period + period-picker, vendored CSS): calendar with heat per day, legend, presets ---- */
-.map-period{left:74px}
-.map-period__button:disabled{opacity:.4;cursor:default;background:color-mix(in srgb,var(--b1) 95%,transparent)}
-.period-picker[data-open] > .map-period__button,.map-period__button[aria-expanded=true]{border-color:var(--p)}
+/* ---- the map's period control: one paper bar (previous · date · next), and the panel behind it holding the
+   calendar, the presets, the All time switch and the colour key. Nothing else floats on the map's top-left. ---- */
+.map-period{left:74px;gap:0;max-width:min(560px,calc(100% - 236px));background:var(--surface-1);border:1px solid var(--line-strong);
+  border-radius:var(--r-btn);box-shadow:var(--shadow-1);overflow:hidden}
+.map-period__button{height:38px;padding:0 12px;border:0;border-radius:0;background:transparent;color:var(--text);
+  font:600 var(--t-sm)/1 var(--font-ui);backdrop-filter:none;box-shadow:none}
+.map-period__button:hover{background:var(--surface-2)}
+.map-period__button + .period-picker,.period-picker + .map-period__button{border-left:1px solid var(--line)}
+.map-period__button--square{width:40px;padding:0}
+.map-period__button:disabled{opacity:.4;cursor:default;background:var(--surface-1)}
+.period-picker[data-open] > .map-period__button,.map-period__button[aria-expanded=true]{border-color:var(--text)}
 .map-period__button .truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .shrink-0{flex-shrink:0}
-.period-picker__panel{z-index:6;width:304px}
+.period-picker__panel{z-index:6;width:min(330px,calc(100vw - 24px));gap:10px;padding:12px;border:1px solid var(--line-strong);
+  border-radius:var(--r-card);background:var(--surface-1);box-shadow:var(--shadow-2)}
 .period-picker__panel[hidden]{display:none}
 .period-cal{position:relative}
+.period-picker__legend{font-size:var(--t-label);letter-spacing:.02em;color:var(--text-3)}
 .period-picker__legend .timeline-rail__heat-legend{display:inline-flex;align-items:center;gap:3px}
-.heat-swatch{display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid color-mix(in srgb,var(--bc) 12%,transparent)}
-.heat-swatch.heat-0{background:var(--b2)}.heat-swatch.heat-1{background:var(--seq1)}.heat-swatch.heat-2{background:var(--seq2)}
+.heat-swatch{display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid var(--line)}
+.heat-swatch.heat-0{background:var(--surface-2)}.heat-swatch.heat-1{background:var(--seq1)}.heat-swatch.heat-2{background:var(--seq2)}
 .heat-swatch.heat-3{background:var(--seq3)}.heat-swatch.heat-4{background:var(--seq4)}.heat-swatch.heat-5{background:var(--seq5)}
-/* presets: Dawarich's "btn btn-xs border border-base-300 hover:btn-ghost"; the current one is marked */
-.tl-preset{border-color:var(--b3);font-weight:500}
-.tl-preset[aria-pressed=true]{background:color-mix(in srgb,var(--p) 12%,transparent);border-color:color-mix(in srgb,var(--p) 45%,transparent);color:var(--p)}
-/* "Today: no trips yet" (Dawarich's map-empty-state pill: no data in this period · jump to the latest data) */
-.map-empty-state{position:absolute;z-index:5;top:58px;left:74px;display:inline-flex;align-items:center;gap:8px;max-width:calc(100% - 140px);padding:6px 12px;border-radius:999px;
-  background:color-mix(in srgb,var(--b1) 95%,transparent);border:1px solid color-mix(in srgb,var(--bc) 15%,transparent);box-shadow:var(--shadow-1);
-  color:color-mix(in srgb,var(--bc) 80%,transparent);font-size:.8125rem;text-decoration:none;white-space:nowrap}
-.map-empty-state:hover{background:var(--b2)}
-.map-cover{position:absolute;z-index:4;bottom:14px;left:74px;max-width:calc(100% - 140px);padding:6px 12px;border-radius:999px;background:color-mix(in srgb,var(--b1) 95%,transparent);
-  border:1px solid color-mix(in srgb,var(--bc) 15%,transparent);box-shadow:var(--shadow-1);color:color-mix(in srgb,var(--bc) 75%,transparent);font-size:.8125rem;pointer-events:none}
-.map-empty-state-action{font-weight:600;color:var(--p)}
-.map-empty-state-action::before{content:"·";margin-right:8px;color:color-mix(in srgb,var(--bc) 40%,transparent);font-weight:400}
+/* presets: quiet chips; the current one is ink */
+.tl-preset{border-color:var(--line-strong);font-weight:500}
+.tl-preset[aria-pressed=true]{background:var(--text);border-color:var(--text);color:var(--on-accent)}
+/* All time: a switch in the panel, not a button on the map */
+.period-picker__all{padding-top:2px;border-top:1px solid var(--line)}
+.period-all{display:flex;align-items:center;gap:var(--s3);padding:8px 2px 2px;cursor:pointer;border:0}
+.period-all__text{flex:1;min-width:0;display:grid;gap:1px}
+.period-all__text b{font:500 var(--t-sm)/1.3 var(--font-ui);color:var(--text)}
+.period-all__text span{font:400 var(--t-xs)/1.3 var(--font-ui);color:var(--text-3)}
+.period-picker__key{padding-top:8px;border-top:1px solid var(--line);display:grid;gap:5px}
+.period-picker__key-title{margin:0;font:500 var(--t-label)/1.3 var(--font-ui);letter-spacing:.02em;text-transform:uppercase;color:var(--text-3)}
+.period-picker__key .legend{position:static;padding:0;border:0;background:none;box-shadow:none;flex-wrap:wrap;gap:10px;font-size:var(--t-xs)}
+.period-picker__key .legend:empty{display:none}
+/* "Today: no trips yet": one quiet line under the period bar, not a floating pill across the map */
+.map-empty-state{position:absolute;z-index:5;top:60px;left:74px;display:inline-flex;align-items:center;gap:8px;max-width:calc(100% - 200px);padding:7px 12px;
+  border-radius:var(--r-btn);background:var(--surface-1);border:1px solid var(--line-strong);box-shadow:var(--shadow-1);
+  color:var(--text-2);font-size:var(--t-xs);text-decoration:none;white-space:nowrap}
+.map-empty-state:hover{background:var(--surface-2);color:var(--text)}
+.map-cover{position:absolute;z-index:4;bottom:14px;left:74px;max-width:calc(100% - 200px);padding:7px 12px;border-radius:var(--r-btn);background:var(--surface-1);
+  border:1px solid var(--line-strong);box-shadow:var(--shadow-1);color:var(--text-2);font-size:var(--t-xs);pointer-events:none}
+.map-empty-state-action{font-weight:600;color:var(--text);text-decoration:underline;text-underline-offset:2px;text-decoration-color:var(--accent-line)}
+.map-empty-state-action::before{content:"";display:none}
 .cal-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.cal-head b{flex:1;text-align:center;font-size:.9375rem}
+.cal-head b{flex:1;text-align:center;font:600 var(--t-sm)/1.3 var(--font-ui)}
 .cal-wk,.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
-.cal-wk span{text-align:center;font-size:.75rem;color:var(--text-3);padding:2px 0}
-.cd{position:relative;aspect-ratio:1/.86;min-height:34px;border:1px solid transparent;border-radius:8px;background:var(--b2);color:var(--text);font:inherit;font-size:.8125rem;font-variant-numeric:tabular-nums;cursor:pointer;padding:0}
+.cal-wk span{text-align:center;font-size:var(--t-xs);color:var(--text-3);padding:2px 0}
+.cd{position:relative;aspect-ratio:1/.86;min-height:34px;border:1px solid transparent;border-radius:6px;background:var(--surface-2);color:var(--text);
+  font:inherit;font-size:var(--t-xs);font-variant-numeric:tabular-nums;cursor:pointer;padding:0}
 .cd:hover{border-color:var(--line-strong)}
 .cd.out{opacity:.45}
 .cd.hot{background:var(--hb);color:var(--hf)}
-.cd.future{opacity:.3;cursor:default;background:transparent}
-.cd.today{border-color:var(--text-2);font-weight:700}
-.cd.sel{outline:2px solid var(--accent);outline-offset:-1px}
-.cal-hint{margin:8px 2px 0;font-size:.75rem;color:var(--text-3)}
-.cal-tip{position:absolute;z-index:2;pointer-events:none;padding:5px 9px;background:var(--text);color:var(--bg);border-radius:8px;font-size:.75rem;line-height:1.35;white-space:nowrap;box-shadow:var(--shadow-1)}
+.cd.future{opacity:.28;cursor:default;background:transparent}
+.cd.today{border-color:var(--text);font-weight:700}
+.cd.sel{outline:2px solid var(--text);outline-offset:-1px}
+.cal-hint{margin:8px 2px 0;font-size:var(--t-xs);color:var(--text-3)}
+.cal-tip{position:absolute;z-index:2;pointer-events:none;padding:5px 9px;background:var(--text);color:var(--bg);border-radius:6px;font-size:var(--t-xs);line-height:1.35;white-space:nowrap;box-shadow:var(--shadow-1)}
 .cal-tip b{display:block;font-weight:600}.cal-tip span{opacity:.8}
-.ib{display:grid;place-items:center;width:32px;height:32px;flex:none;border:1px solid var(--line);background:var(--b1);border-radius:var(--r-pill);cursor:pointer}
-.ib:hover{background:var(--b2)}
+.ib{display:grid;place-items:center;width:32px;height:32px;flex:none;border:1px solid var(--line);background:var(--surface-1);border-radius:var(--r-pill);cursor:pointer}
+.ib:hover{background:var(--surface-2)}
 .ib svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.chip-btn{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 10px;border:1px solid var(--line-strong);background:var(--b1);border-radius:var(--r-pill);font-size:.75rem;font-weight:500;cursor:pointer;white-space:nowrap}
-.chip-btn:hover{background:var(--b2)}
-.chip-btn.tog[aria-pressed=true]{background:var(--accent-wash);border-color:var(--accent-line);color:var(--accent)}
+.chip-btn{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 10px;border:1px solid var(--line-strong);background:var(--surface-1);border-radius:var(--r-pill);font-size:var(--t-xs);font-weight:500;cursor:pointer;white-space:nowrap}
+.chip-btn:hover{background:var(--surface-2)}
+.chip-btn.tog[aria-pressed=true]{background:var(--text);border-color:var(--text);color:var(--on-accent)}
 
 /* ---- map ---- */
-.mapwrap{position:relative;flex:1;min-width:0;background:var(--b2)}
+.mapwrap{position:relative;flex:1;min-width:0;background:var(--surface-2)}
+.mapwrap .map-button-cluster{background:var(--surface-1);backdrop-filter:none;border:1px solid var(--line-strong);border-radius:var(--r-card);padding:5px;gap:4px;box-shadow:var(--shadow-1)}
+.mapwrap .map-button-cluster__btn{border-radius:var(--r-btn);width:34px;height:34px}
+.mapwrap .map-button-cluster__btn--active{background:var(--accent-wash);color:var(--text);box-shadow:inset 0 0 0 1px var(--text)}
+.mapwrap .map-button-cluster__btn--active:hover{background:var(--surface-3);color:var(--text)}
+.mapwrap .map-button-cluster__divider{margin:3px 0;background:var(--line)}
 #map{position:absolute;inset:0}
 .map-button-cluster__btn:disabled{opacity:.35;cursor:default}
 .map-button-cluster__btn[hidden]{display:none}
 /* legend: only when the colour carries meaning (by mode / by speed) */
-.legend{position:absolute;z-index:3;left:12px;bottom:28px;display:flex;align-items:center;gap:12px;padding:5px 12px;background:color-mix(in srgb,var(--b1) 95%,transparent);border-radius:8px;border:1px solid color-mix(in srgb,var(--bc) 15%,transparent);font-size:.75rem;color:color-mix(in srgb,var(--bc) 75%,transparent)}
+.legend{display:flex;align-items:center;gap:10px;color:var(--text-2)}
 .legend:empty{display:none}
 .legend span{display:inline-flex;align-items:center;gap:5px}
 .legend i{width:14px;height:3px;border-radius:2px;background:var(--mc,var(--m-raw));flex:none}
@@ -262,19 +285,22 @@ svg.w-3,svg.w-4{flex:none}
   .panel .panel-header{padding:2px 12px 6px 8px}
   .panel .panel-title{font-size:1rem}
   .panel .tab-content--pad.active{padding:12px 16px 24px}
-  .map-period{left:64px;right:56px;max-width:none}
-  .map-period .map-period__step{display:none}
-  .map-period__all{width:36px;padding:0;justify-content:center}
-  .map-period__all span{display:none}   /* Dawarich: on a phone the arrows give way to the date (its step is a wrapper div) */
+  /* the period control takes the width it needs, the tools become one row under it, and the map keeps the rest */
+  .map-period{left:12px;right:12px;top:10px;max-width:none;gap:0;border-radius:var(--r-card)}
+  .map-period .map-period__step{display:grid}
+  .map-period__button{height:44px;padding:0 10px;font-size:var(--t-sm)}
+  .map-period__button--square{width:42px}
   .period-picker{flex:1;min-width:0}
   #period-btn{width:100%;justify-content:space-between}
-  .period-picker__panel{width:auto;left:-52px;right:-44px;max-height:calc(100vh - 230px);overflow:auto}
-  .cd{aspect-ratio:auto;min-height:36px}
-  .map-empty-state{top:56px;left:64px;max-width:calc(100% - 120px)}
-  .map-cover{top:56px;bottom:auto;left:64px;max-width:calc(100% - 120px)}
-  .legend{bottom:auto;top:56px;left:64px;right:56px;justify-content:center;flex-wrap:wrap}
-  .map-empty-state:not([hidden]) ~ .legend{top:98px}
-  .maptoast{bottom:auto;top:100px}
+  .period-picker__panel{width:calc(100vw - 24px);left:0;right:auto;max-height:calc(100dvh - 220px);overflow:auto}
+  .cd{aspect-ratio:auto;min-height:38px}
+  .mapwrap .map-button-cluster{top:58px;left:12px;right:12px;flex-direction:row;padding:4px;border-radius:var(--r-btn);max-height:none;overflow-x:auto;scrollbar-width:none}
+  .mapwrap .map-button-cluster__scroll{flex-direction:row;gap:4px;overflow-x:auto;overflow-y:hidden}
+  .mapwrap .map-button-cluster__btn{width:40px;height:40px;flex:none}
+  .mapwrap .map-button-cluster__divider{width:1px;height:auto;margin:4px 3px}
+  .map-empty-state{display:none}   /* the sheet's day header already carries Today */
+  .map-cover{top:112px;bottom:auto;left:12px;right:12px;max-width:none}
+  .maptoast{bottom:auto;top:110px}
   .maplibregl-ctrl-bottom-right{display:none}
   /* a stuck sticky diary header inside the bottom sheet made Chrome leave a blank hole in the map canvas: not sticky on phones */
   details.timeline-day[open] > .timeline-day-header--range{position:static}
@@ -283,13 +309,13 @@ svg.w-3,svg.w-4{flex:none}
 }
 .period-cal [data-act=today]{display:none}
 /* ---- All time (follow-up): the period bar's "All time" tab and the panel's all-time summary ---- */
-.map-period__all{flex:none}
-.map-period__all[aria-pressed=true]{border-color:color-mix(in srgb,var(--p) 55%,transparent);background:color-mix(in srgb,var(--p) 12%,var(--b1));color:var(--p)}
 .set-speed-note{margin:6px 0 0 26px}
 .alltime-title{padding:3px 6px;font-size:1rem;text-align:left}
 .alltime .timeline-range-head__meta{padding:0 6px}
-.alltime-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px .5rem 4px}
-.alltime-stat{min-width:0;padding:10px 12px;border-radius:10px;background:var(--b2)}
+.alltime-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;padding:6px .5rem 2px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:0 .25rem}
+.alltime-stat{min-width:0;padding:10px 12px 10px 0;border-top:1px solid var(--line)}
+.alltime-stat:nth-child(-n+2){border-top:0}
+.alltime-stat:nth-child(even){border-left:1px solid var(--line);padding-left:12px}
 .alltime-stat__label{display:flex;align-items:center;gap:6px;font-size:.75rem;color:color-mix(in srgb,var(--bc) 60%,transparent)}
 .alltime-stat__value{margin-top:4px;font-size:1.25rem;font-weight:600;line-height:1.2;color:var(--bc)}
 .alltime-stat__sub{margin-top:1px;font-size:.6875rem;color:color-mix(in srgb,var(--bc) 55%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -333,3 +359,16 @@ svg.w-3,svg.w-4{flex:none}
    context, so the button cluster, period bar and legend are never dimmed */
 #map{isolation:isolate}
 #map .fog-canvas{z-index:1 !important}
+
+/* ---- travel colours on the day chips: the map no longer carries a legend, so the sheet says it in colour ---- */
+.timeline-day-modes .mode-chip[data-mode=walk] .mode-chip__icon{color:var(--m-walk)}
+.timeline-day-modes .mode-chip[data-mode=cycle] .mode-chip__icon{color:var(--m-cycle)}
+.timeline-day-modes .mode-chip[data-mode=drive] .mode-chip__icon{color:var(--m-drive)}
+.timeline-day-modes .mode-chip[data-mode=train] .mode-chip__icon{color:var(--m-train)}
+.timeline-day-modes .mode-chip[data-mode=flight] .mode-chip__icon{color:var(--m-flight)}
+.timeline-day-modes .mode-chip[data-mode=raw] .mode-chip__icon{color:var(--m-raw)}
+.timeline-day-modes .mode-chip[data-mode=walk]{border-color:color-mix(in srgb,var(--m-walk) 40%,var(--line))}
+.timeline-day-modes .mode-chip[data-mode=cycle]{border-color:color-mix(in srgb,var(--m-cycle) 40%,var(--line))}
+.timeline-day-modes .mode-chip[data-mode=drive]{border-color:color-mix(in srgb,var(--m-drive) 40%,var(--line))}
+.timeline-day-modes .mode-chip[data-mode=train]{border-color:color-mix(in srgb,var(--m-train) 40%,var(--line))}
+.timeline-day-modes .mode-chip[data-mode=flight]{border-color:color-mix(in srgb,var(--m-flight) 40%,var(--line))}

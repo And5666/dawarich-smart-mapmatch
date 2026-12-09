@@ -527,7 +527,7 @@ async function loadRange(view, start, end, { push = false, openDay = null, then 
   if (tok !== rangeToken) return;
   if (!data || !Array.isArray(data.days)) { renderRangeFeed({ error: true }); return; }
   S.rangeStats = data;
-  renderRangeFeed(); legend();
+  renderRangeFeed(); legend(); colourKey();
   if (!data.days.some(x => x.points > 0 || x.km > 0)) toast('Nothing recorded in this period.');
   if (openDay) openDiaryDay(openDay, { then });
 }
@@ -679,6 +679,23 @@ function presetRange(name) {
   }
   return null;
 }
+/* the colour key (was the floating legend on the map): one line, in the period panel */
+function colourKey(inUse) {
+  const box = $('#period-key'); if (!box) return;
+  box.replaceChildren();
+  const color = S.style && S.style.color;
+  if (color === 'speed') {
+    const bar = h('span', 'legend-speed'); const g = h('i', 'legend-speed__bar'); g.style.background = speedGradient(S.style.speedScale);
+    const stops = S.style.speedScale.split('|').map(x => x.split(':'));
+    const ticks = h('span', 'legend-speed__ticks'); for (const [v] of stops) ticks.append(h('span', null, String(UNITS.mi ? Math.round(v * .621371) : v)));
+    bar.append(g, ticks); box.append(bar, h('span', 'legend-unit', UNITS.mi ? 'mph' : 'km/h'));
+    box.hidden = false; return;
+  }
+  if (color === 'single') { box.hidden = true; return; }
+  const list = inUse && inUse.size ? MODES.filter(m => inUse.has(m)) : MODES;
+  for (const m of list) { const s = h('span'); const i = h('i'); i.style.setProperty('--mc', 'var(--m-' + m + ')'); s.append(i, document.createTextNode(MODE_LABEL[m])); box.append(s); }
+  box.hidden = !box.children.length;
+}
 function markPresets() {
   for (const b of document.querySelectorAll('#period-presets [data-preset]')) {
     const r = presetRange(b.dataset.preset);
@@ -695,7 +712,21 @@ $('#period-presets').addEventListener('click', e => {
 $('#period-btn').addEventListener('click', toggleCal);
 $('#period-prev').addEventListener('click', () => step(-1));
 $('#period-next').addEventListener('click', () => step(1));
-$('#period-all').addEventListener('click', () => { closeCal(); if (S.scope !== 'all') { if (S.panel === 'places') showTab('timeline', { push: false }); loadRange('all', null, null, { push: true }); } });
+/* All time lives in the period panel (it was a separate button on the map bar). It is a mode, so switching it off
+   returns to the day or period you were looking at before. */
+$('#period-all').addEventListener('change', () => {
+  closeCal();
+  if ($('#period-all').checked) {
+    if (S.scope === 'all') return;
+    S.preAll = { scope: S.scope, range: S.range ? { ...S.range } : null, date: S.date };
+    if (S.panel === 'places') showTab('timeline', { push: false });
+    loadRange('all', null, null, { push: true });
+  } else {
+    const p = S.preAll;
+    if (!p) { go(todayKey()); return; }
+    if (p.scope === 'day') go(p.date); else if (p.range) loadRange(p.scope, p.range.start, p.range.end, { push: true }); else go(todayKey());
+  }
+});
 function periodChrome() {
   const day = S.scope === 'day', r = S.range, t = todayKey();
   const yr = k => k.slice(0, 4) !== t.slice(0, 4) ? ' ' + k.slice(0, 4) : '';
@@ -705,7 +736,7 @@ function periodChrome() {
   for (const [id, w] of [['#period-prev', 'Previous '], ['#period-next', 'Next ']]) { $(id).setAttribute('aria-label', w + n); $(id).title = w + n + (id === '#period-prev' ? ' (←)' : ' (→)'); }
   $('#period-next').disabled = all || (day ? S.date >= t : r.end >= t);
   $('#period-prev').disabled = all;
-  $('#period-all').setAttribute('aria-pressed', String(all));
+  $('#period-all').checked = all;
   markPresets();
 }
 /* opened on the last day with trips because today has none yet: say so, with the way back */
@@ -851,20 +882,21 @@ function applyLayer(name, on) {
   else if (name === 'places') { setPlacesOn(on, { save: false }); return; }
   else if (name === 'heat') { if (!on) S.heatForced = false; refreshHeat(); }
   else if (MORE.includes(name)) { if (ml) ml.show(name, on); refreshMore(name); }
-  syncPanes(); legend();
+  syncPanes(); legend(); colourKey();
 }
 function setLayer(name, on) { applyLayer(name, on); settings.set({ [LAYER_KEY[name]]: on }); }
 /* legend: only when the colour means something (by mode or by speed) */
 function legend() {
   const L = el.legend; L.replaceChildren();
-  if (!S.on.routes || S.panel === 'places') return;
+  if (!S.on.routes || S.panel === 'places') { colourKey(); return; }
   // ranges draw from tiles, which have no fix times: speed colouring falls back to colour by mode there
   const tiles = S.scope !== 'day', color = tiles && S.style.color === 'speed' ? 'mode' : S.style.color;
   const modes = new Set();
   if (tiles) { const bm = (S.rangeStats && S.rangeStats.by_mode) || {}; for (const m of MODES) if (bm[m] > 0) modes.add(m); if (S.style.flights === false) modes.delete('flight'); if (!modes.size) return; }
   else { if (!S.journeys.length) return; for (const j of S.journeys) for (const p of j.pieces) modes.add(p.mode); }
   if (color === 'mode') {
-    for (const m of MODES) if (modes.has(m)) { const s = h('span'); const i = h('i'); i.style.setProperty('--mc', 'var(--m-' + m + ')'); s.append(i, document.createTextNode(MODE_LABEL[m])); L.append(s); }
+    colourKey(modes);   // the period panel's key says this once; a second copy on the map would be clutter
+    return;
   } else if (color === 'speed') {
     const stops = S.style.speedScale.split('|').map(s => s.split(':'));
     const bar = h('span', 'legend-speed'); const g = h('i', 'legend-speed__bar'); g.style.background = speedGradient(S.style.speedScale);
@@ -1008,7 +1040,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft' && S.panel !== 'places') { e.preventDefault(); step(-1); }
   else if (e.key === 'ArrowRight' && S.panel !== 'places') { e.preventDefault(); step(1); }
   else if (e.key === 't' || e.key === 'T') goToday();
-  else if (e.key === 'a' || e.key === 'A') $('#period-all').click();
+  else if (e.key === 'a' || e.key === 'A') { const b = $('#period-all'); b.checked = !b.checked; b.dispatchEvent(new Event('change')); }
   else if (e.key === 'r' || e.key === 'R') { if (S.scope === 'day') setLayer('raw', !S.on.raw); }
   else if (e.key === 'f' || e.key === 'F') $('#fit').click();
   else if (e.key === 'h' || e.key === 'H') setHeat(!S.on.heat);

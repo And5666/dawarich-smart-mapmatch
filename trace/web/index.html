@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f5f7fa">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <script src="/shell/theme.js"></script>
 <title>Trace</title>
 <link rel="stylesheet" href="/theme.css">
@@ -218,13 +219,21 @@
             <button type="button" class="tl-btn tl-btn--xs tl-preset" data-preset="month">This month</button>
             <button type="button" class="tl-btn tl-btn--xs tl-preset" data-preset="lastmonth">Last month</button>
             <button type="button" class="tl-btn tl-btn--xs tl-preset" data-preset="year">This year</button>
-            <button type="button" class="tl-btn tl-btn--xs tl-preset" data-preset="all">All time</button>
             <button type="button" class="tl-btn tl-btn--xs tl-preset" data-preset="custom">Custom…</button>
+          </div>
+          <div class="period-picker__all">
+            <label class="period-all" for="period-all">
+              <span class="period-all__text"><b>All time</b><span>Every day you have recorded</span></span>
+              <span class="switch"><input type="checkbox" id="period-all" aria-keyshortcuts="A"><span></span></span>
+            </label>
+          </div>
+          <div class="period-picker__key">
+            <p class="period-picker__key-title">Your lines</p>
+            <div class="legend" id="period-key" aria-hidden="false"></div>
           </div>
         </div>
       </div>
       <button type="button" class="map-period__button map-period__button--square map-period__step" id="period-next" aria-label="Next day" title="Next day"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="w-4 h-4"><path d="m9 18 6-6-6-6"/></svg></button>
-      <button type="button" class="map-period__button map-period__all" id="period-all" aria-pressed="false" aria-keyshortcuts="A" title="All time (A)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="w-4 h-4 shrink-0"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg><span>All time</span></button>
     </div>
     <a class="map-empty-state" id="today-note" href="?date=" hidden><span>Today: no trips yet</span><span class="map-empty-state-action">Show today</span></a>
     <div class="legend" id="legend" aria-hidden="true"></div>

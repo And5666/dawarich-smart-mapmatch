@@ -5,8 +5,7 @@
      base-100 (page)            -> --bg            base-200 (cards)  -> --card + 1px --line (the theme's card)
      base-300 / base-100 inside -> --surface-2     base-content/60   -> --text-2,  /50 -> --text-3
      primary                    -> --accent        success           -> --ok
-   Mode colours follow the map page (trace.css): walk c6, cycle c1, drive c2, train c7, flight c5. */
-:root{--m-walk:var(--c6);--m-cycle:var(--c1);--m-drive:var(--c2);--m-train:var(--c7);--m-flight:var(--c5);--m-unknown:var(--c-neutral)}
+   Mode colours come from theme.css (--m-walk, --m-cycle, --m-drive, --m-train), the same everywhere. */
 
 .dwp{padding-top:0}
 .ic16{width:16px;height:16px;flex:none}

@@ -5,3 +5,9 @@
 /valhalla/
 /photon/
 *.pmtiles
+
+# vendored into the image at build time from mapmatch/portal/static/vendor (see Dockerfile);
+# present locally only so a dev server can serve them without a rebuild
+/web/lib/maplibre-gl.js
+/web/lib/maplibre-gl.css
+/web/lib/LICENSE.maplibre

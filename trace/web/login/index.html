@@ -1,49 +1,74 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in · Trace</title>
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f4ef">
 <script src="/shell/theme.js"></script>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<title>Sign in · Trace</title>
 <link rel="stylesheet" href="/theme.css">
-<style>
-  body{display:grid;place-items:center;min-height:100vh;padding:var(--s4)}
-  .login{width:min(360px,100%);padding:var(--s5);background:var(--card);border:1px solid var(--line);border-radius:var(--r-card);box-shadow:var(--shadow-1)}
-  .login h1{display:flex;align-items:center;gap:var(--s2);font:600 var(--t-lg)/1.2 var(--font-ui);margin:0 0 var(--s4)}
-  .login svg{width:26px;height:26px;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-  .login label{display:block;margin:0 0 6px;color:var(--text-2);font-size:var(--t-sm)}
-  .login input{width:100%;height:44px;padding:0 var(--s3);border:1px solid var(--line-strong);border-radius:var(--r-btn);background:var(--surface-1);color:var(--text);font:400 16px/1 var(--font-ui)}
-  .login input:focus{outline:2px solid var(--accent);outline-offset:1px}
-  .login .btn{width:100%;margin-top:var(--s4)}
-  .login .msg{min-height:1.4em;margin:var(--s3) 0 0;color:var(--bad);font-size:var(--t-sm)}
-</style>
+<link rel="stylesheet" href="login.css">
 </head>
 <body>
-<main class="login">
-  <h1><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>Trace</h1>
-  <form id="f">
-    <label for="pw">Password</label>
-    <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
-    <button class="btn primary" type="submit">Sign in</button>
-    <p class="msg" id="msg" role="alert"></p>
-  </form>
+<main class="auth">
+  <!-- the mark and one line about what this is; the form is the only thing asking for anything -->
+  <section class="auth__side" aria-label="About Trace">
+    <a class="auth__brand" href="/">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="2.6"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="2.6"/></svg>
+      <span>Trace</span>
+    </a>
+    <p class="auth__lede">Your own location history, on your own server.</p>
+    <svg class="auth__route" viewBox="0 0 320 220" aria-hidden="true" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M14 196c26-6 30-58 60-62s34 34 62 30 22-52 52-58 34 22 58 8" stroke="currentColor" stroke-width="2" opacity=".55"/>
+      <path d="M14 196c26-6 30-58 60-62s34 34 62 30 22-52 52-58 34 22 58 8" stroke="currentColor" stroke-width="7" opacity=".08"/>
+      <circle cx="14" cy="196" r="4.5" fill="currentColor"/><circle cx="246" cy="114" r="4.5" fill="currentColor"/>
+    </svg>
+    <ul class="auth__points">
+      <li>Every fix your phone records, kept as it was recorded</li>
+      <li>Stays, journeys and how you travelled, worked out here</li>
+      <li>Nothing sent anywhere else</li>
+    </ul>
+  </section>
+
+  <section class="auth__panel">
+    <div class="auth__card">
+      <h1 id="title">Sign in</h1>
+      <p class="auth__sub" id="sub">Welcome back.</p>
+
+      <form id="f" novalidate>
+        <div class="auth__field" id="name-row" hidden>
+          <label for="name">Your name</label>
+          <input id="name" name="name" type="text" autocomplete="name" placeholder="Andrew" spellcheck="false">
+        </div>
+        <div class="auth__field" id="email-row" hidden>
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="username" placeholder="you@example.com" spellcheck="false" autocapitalize="none">
+        </div>
+        <div class="auth__field" id="pw-row">
+          <label for="pw">Password</label>
+          <div class="auth__pw">
+            <input id="pw" name="password" type="password" autocomplete="current-password" required>
+            <button type="button" class="auth__eye" id="eye" aria-label="Show the password" aria-pressed="false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <p class="auth__hint" id="pw-hint" hidden>At least 10 characters. A sentence you can remember is fine.</p>
+        </div>
+        <div class="auth__field" id="pw2-row" hidden>
+          <label for="pw2">Password again</label>
+          <input id="pw2" name="password2" type="password" autocomplete="new-password">
+        </div>
+        <button class="btn primary auth__submit" type="submit" id="submit">Sign in</button>
+        <p class="auth__msg" id="msg" role="alert"></p>
+      </form>
+
+      <p class="auth__alt" id="alt" hidden></p>
+    </div>
+    <p class="auth__foot" id="foot"></p>
+  </section>
 </main>
-<script type="module">
-const next = new URLSearchParams(location.search).get('next');
-const go = () => location.replace(next && next.startsWith('/') && !next.startsWith('//') ? next : '/');
-const msg = document.getElementById('msg');
-const st = await fetch('/api/auth/status').then(r => r.json()).catch(() => ({}));
-if (st.signed_in) go();
-if (st.mode === 'off') msg.textContent = 'Sign-in is off on this server (TRACE_AUTH=off).';
-if (st.mode === 'unset') msg.textContent = 'This server has no TRACE_PASSWORD yet: set it and restart.';
-document.getElementById('f').addEventListener('submit', async e => {
-  e.preventDefault(); msg.textContent = '';
-  const r = await fetch('/api/auth/login', { method: 'POST', headers: { 'X-Trace': '1', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: document.getElementById('pw').value }) }).catch(() => null);
-  if (r && r.ok) return go();
-  const j = r ? await r.json().catch(() => ({})) : {};
-  msg.textContent = j.error || 'Could not reach the server.';
-});
-</script>
+<script type="module" src="login.js"></script>
 </body>
 </html>
