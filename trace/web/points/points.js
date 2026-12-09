@@ -20,7 +20,7 @@ const list = $('#list');
 /* ---------- header + export menu ---------- */
 function exportMenu() {
   const d = h('details', 'dw-menu pt-export');
-  d.append(h('summary', 'dw-btn sm outline', { html: icon('arrow-big-down') + '<span>Export</span>' + icon('chevron-down', 'dwi dwi-sm') }));
+  d.append(h('summary', 'btn sm', { html: icon('arrow-big-down') + '<span>Export</span>' + icon('chevron-down', 'dwi dwi-sm') }));
   const ul = h('ul', 'dw-menu__list');
   for (const [fmt, ic, label] of [['csv', 'table', 'CSV'], ['gpx', 'route', 'GPX'], ['geojson', 'earth', 'GeoJSON']]) {
     const a = h('a', { href: '#', 'data-fmt': fmt, html: icon(ic) + `<span>${label}</span>` });
@@ -58,7 +58,7 @@ function renderFilter() {
     Object.assign(S, { start: a, end: b, device: dev.value, source: src.value, page: 1 }); S.sel.clear();
     qset({ start: a, end: b, device: S.device || null, source: S.source || null, page: null }); load(true);
   };
-  $('#filter').replaceChildren(form);
+  $('#filter').replaceChildren(h('section', 'sec pt-find', h('h2', null, 'Find points'), form));
 }
 
 /* ---------- table ---------- */
@@ -78,8 +78,7 @@ function selBar() {
 }
 function renderTable() {
   const wrap = h('div');
-  wrap.append(h('div', 'dw-alert dw-alert--info pt-note', h('span', { html: icon('info') }),
-    h('span', null, 'Trace never deletes points. Excluding a point leaves it out of tracks, distances and places; it stays stored and you can include it again.')));
+  wrap.append(h('h2', 'pt-h', 'Points', S.points && S.total ? h('span', 'num', fNum(S.total) + ' in this range') : null));
   if (S.points == null && !S.err) { wrap.append(skeleton(10)); list.replaceChildren(wrap); return; }
   if (S.err) { wrap.append(errorBox('Points could not be loaded. ' + S.err, () => load())); list.replaceChildren(wrap); return; }
   const pages = Math.max(1, Math.ceil(S.total / S.per));
@@ -88,7 +87,9 @@ function renderTable() {
   for (const n of [100, 250, 500]) perSel.append(h('option', { value: n, selected: n === S.per }, n + ' per page'));
   perSel.onchange = () => { S.per = +perSel.value; S.page = 1; qset({ per: S.per === 100 ? null : S.per, page: null }); load(); };
   const nEx = S.points.filter(p => p.excluded).length;
-  wrap.append(h('div', 'pt-toolbar', h('div', 'dw-muted pt-info', S.total ? `Showing ${fNum(from)}–${fNum(to)} of ${fNum(S.total)} point${S.total === 1 ? '' : 's'}` : '', nEx ? h('span', 'dw-badge', `${nEx} excluded on this page`) : null),
+  wrap.append(h('p', 'aside pt-note', 'Trace never deletes points. Excluding one leaves it out of tracks, distances and places; it stays stored and you can include it again.'));
+  wrap.append(h('div', 'pt-toolbar', h('span', 'dw-muted pt-info', S.total ? `Showing ${fNum(from)}–${fNum(to)} of ${fNum(S.total)} point${S.total === 1 ? '' : 's'}` : '',
+    nEx ? h('span', 'dw-badge', `${nEx} excluded on this page`) : null),
     h('div', 'dw-row', perSel, exportMenu())));
   if (!S.total) {
     wrap.append(emptyBox('No points in this range', `Nothing recorded between ${fDateY(S.start + 'T12:00:00Z')} and ${fDateY(S.end + 'T12:00:00Z')}${S.device || S.source ? ' for this device and source' : ''}.`,

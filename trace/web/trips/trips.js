@@ -13,7 +13,7 @@
 import { mountNav } from '/shell/nav.js';
 import { $, h, esc, icon, getJSON, postJSON, int, km, dur, plural, fmtKey, fmtDate, fmtTime, fmtDateTime, dayKeyOf, todayKey,
   countryName, store, toast, MODES, MODE_LABEL, MODE_ICON, normMode, localToUtc, utcToLocalInput, keysBetween, shiftKey } from '/insights/common.js';
-import { TripMap, normJourneys, dayPalette, thumbSVG, FALLBACK } from './tripmap.js';
+import { TripMap, normJourneys, thumbSVG } from './tripmap.js';
 
 try { mountNav('trips', $('#main')); } catch (e) { console.warn('nav', e); }
 const view = $('#view');
@@ -28,11 +28,6 @@ function tripDates(t) {
   return humanDate(a) + ' – ' + humanDate(b);
 }
 function tripDays(t) { if (Array.isArray(t.days)) return t.days.length; return t.days || Math.max(1, keysBetween(dayKeyOf(Date.parse(t.t0)), dayKeyOf(Date.parse(t.t1))).length); }
-function modeChips(bm, cls = '') {
-  const m = {}; for (const [k, v] of Object.entries(bm || {})) { const n = normMode(k); if (n !== 'unknown') m[n] = (m[n] || 0) + (+v || 0); }
-  const list = MODES.filter(k => m[k] >= .05).sort((a, b) => m[b] - m[a]);
-  return list.length ? '<div class="dw-chips ' + cls + '">' + list.map(k => '<span class="dw-chip" style="--mc:var(--m-' + k + ')" title="' + MODE_LABEL[k] + '">' + icon(MODE_ICON[k]) + '<b>' + km(m[k]) + '</b> km</span>').join('') + '</div>' : '';
-}
 function failBox(e, retry) {
   const c = h('section', 'dw-alert', icon('info', 'ic20') + '<div><p><b>Trips could not load.</b></p><p class="muted">' +
     (e.status === 404 ? 'The trips service is not available yet.' : 'The server did not answer (' + esc(e.message) + ').') + '</p></div>');
@@ -61,33 +56,33 @@ async function listView() {
   document.title = 'Trips · Trace';
   busy(true);
   let data;
-  try { data = await getJSON('trips'); } catch (e) { busy(false); view.innerHTML = ''; view.append(head('Trips', [newBtn()]), failBox(e, listView)); return; }
+  try { data = await getJSON('trips'); } catch (e) { busy(false); view.innerHTML = ''; view.append(head('Trips', [newBtn()], 'Journeys kept together, day by day.'), failBox(e, listView)); return; }
   busy(false);
   const trips = (data.trips || []).map(capName), sugg = (data.suggested || []).map(capName);
   view.innerHTML = '';
-  view.append(head('Trips', [newBtn()]));
+  view.append(head('Trips', [newBtn()], 'Journeys kept together, day by day, plus the ones Trace found for you.'));
   if (!trips.length) {
-    view.append(h('div', 'dw-empty', '<h3>No trips yet</h3><p>' + (sugg.length ? 'Save one of the suggested trips below, or create' : 'Create') +
-      ' a trip to see its journeys on one map, day by day.</p><div class="acts"><a class="btn primary" href="?new=1">' + icon('circle-plus') + ' Create your first trip</a></div>'));
+    const sec = h('section', 'sec'), b = h('a', 'btn primary', icon('circle-plus') + ' Create your first trip'); b.href = '?new=1';
+    sec.append(h('h2', null, 'Your trips'), h('p', 'empty', 'No trips yet. Save one of the suggested trips below, or create one to see its journeys on one map, day by day.'), b);
+    view.append(sec);
   } else {
-    const filters = filterBar(trips), grid = h('div', 'trips-grid'); grid.id = 'trip-grid';
-    const none = h('div', 'dw-empty trips-nomatch', '<h3>No matching trips</h3><p>Try other filters.</p><div class="acts"><button type="button" class="btn sm" id="f-reset">Show all trips</button></div>');
+    const filters = filterBar(trips), list = h('div', 'trip-list'); list.id = 'trip-list';
+    const none = h('p', 'empty', 'No trips match these filters.');
     none.hidden = true;
     if (trips.length < 4) filters.hidden = true;
-    view.append(h('h2', 'trips-h2', 'Your trips <span class="dw-badge">' + trips.length + '</span>'), filters, grid, none);
+    const sec = h('section', 'sec'); sec.append(h('h2', null, 'Your trips', h('span', 'num', plural(trips.length, 'trip'))), filters, list, none); view.append(sec);
     const draw = () => {
       const q = F.q.trim().toLowerCase();
-      let list = trips.filter(t => (!q || (t.name + ' ' + (t.note || '') + ' ' + (t.countries || []).map(countryName).join(' ')).toLowerCase().includes(q)) &&
+      let l = trips.filter(t => (!q || (t.name + ' ' + (t.note || '') + ' ' + (t.countries || []).map(countryName).join(' ')).toLowerCase().includes(q)) &&
         (!F.year || dayKeyOf(Date.parse(t.t0)).startsWith(F.year) || dayKeyOf(Date.parse(t.t1)).startsWith(F.year)) &&
         (!F.country || (t.countries || []).includes(F.country)));
       const by = { newest: (a, b) => b.t0.localeCompare(a.t0), oldest: (a, b) => a.t0.localeCompare(b.t0), longest: (a, b) => (b.km || 0) - (a.km || 0), name: (a, b) => a.name.localeCompare(b.name) }[F.sort];
-      list = list.slice().sort(by);
-      grid.innerHTML = ''; for (const t of list) grid.append(card(t));
-      none.hidden = list.length > 0; grid.hidden = !list.length;
-      lazyThumbs(grid);
+      l = l.slice().sort(by);
+      list.innerHTML = ''; for (const t of l) list.append(tripRow(t));
+      none.hidden = l.length > 0; list.hidden = !l.length;
+      lazyThumbs(list);
     };
     filters.addEventListener('input', e => { const k = e.target.name; if (k in F) { F[k] = e.target.value; draw(); } });
-    none.querySelector('#f-reset').onclick = () => { Object.assign(F, { q: '', sort: 'newest', year: '', country: '' }); for (const el of filters.querySelectorAll('[name]')) el.value = F[el.name]; draw(); };
     draw();
   }
   if (sugg.length) view.append(suggestedSection(sugg));
@@ -100,12 +95,13 @@ async function undoDelete(id) {
   catch (e) { toast('Could not undo: ' + e.message); }
 }
 function head(title, actions, sub) {
-  const hd = h('header', 'dwp-head');
-  hd.innerHTML = '<div class="dwp-head__t"><h1>' + esc(title) + '</h1>' + (sub ? '<p class="sub">' + sub + '</p>' : '') + '</div>';
-  const a = h('div', 'dwp-head__a'); for (const x of actions || []) a.append(x); hd.append(a);
+  const hd = h('header', 'ph');
+  hd.innerHTML = '<h1>' + esc(title) + '</h1>';
+  const a = h('div', 'ph-act'); for (const x of actions || []) a.append(x); hd.append(a);
+  if (sub) { const w = h('div', 'ph-sub'), p = h('p', 'sub'); p.textContent = sub; w.append(p); hd.append(w); }
   return hd;
 }
-function newBtn() { const a = h('a', 'btn sm primary', icon('circle-plus') + ' New trip'); a.href = '?new=1'; return a; }
+function newBtn() { const a = h('a', 'btn primary', icon('circle-plus') + ' New trip'); a.href = '?new=1'; return a; }
 function filterBar(trips) {
   const years = [...new Set(trips.flatMap(t => [dayKeyOf(Date.parse(t.t0)).slice(0, 4), dayKeyOf(Date.parse(t.t1)).slice(0, 4)]))].sort().reverse();
   const cs = [...new Set(trips.flatMap(t => t.countries || []))].sort((a, b) => countryName(a).localeCompare(countryName(b)));
@@ -117,51 +113,68 @@ function filterBar(trips) {
   for (const el of f.querySelectorAll('[name]')) el.value = F[el.name] || el.value;
   return f;
 }
-function card(t, suggested) {
-  const a = h(suggested ? 'article' : 'a', 'trip-card' + (suggested ? ' trip-card--sugg' : ''));
-  if (!suggested) a.href = '?id=' + encodeURIComponent(t.id);
+/* the travel colours are the only colour on the page: one ribbon for the split, one quiet key for the numbers */
+function modeSplit(bm) {
+  const m = {}; for (const [k, v] of Object.entries(bm || {})) { const n = normMode(k); if (n !== 'unknown') m[n] = (m[n] || 0) + (+v || 0); }
+  return m;
+}
+function modeRibbon(bm) {
+  const m = modeSplit(bm), total = Object.values(m).reduce((a, b) => a + b, 0);
+  const order = MODES.filter(k => m[k] > 0).sort((a, b) => m[b] - m[a]);
+  if (!order.length || !total) return '';
+  return '<span class="trip-ribbon" role="img" aria-label="' + esc(order.map(k => MODE_LABEL[k] + ' ' + km(m[k]) + ' km').join(', ')) + '">' +
+    order.map(k => '<i style="flex:' + Math.max(m[k] / total * 100, 1.5).toFixed(1) + ' 1 0;background:var(--m-' + k + ')" title="' + esc(MODE_LABEL[k] + ' ' + km(m[k]) + ' km') + '"></i>').join('') + '</span>';
+}
+function modeKey(bm) {
+  const m = modeSplit(bm);
+  const order = MODES.filter(k => m[k] >= .05).sort((a, b) => m[b] - m[a]);
+  return order.length ? '<span class="trip-modekey">' + order.map(k => '<span><i style="background:var(--m-' + k + ')"></i>' + MODE_LABEL[k] + ' <b class="num">' + km(m[k]) + ' km</b></span>').join('') + '</span>' : '';
+}
+/* one trip in the list: a map preview, then what it was, when, how far, and the mode ribbon */
+function tripRow(t, suggested) {
+  const el = h(suggested ? 'article' : 'a', 'trip-row' + (suggested ? ' trip-row--sug' : ''));
+  if (!suggested) el.href = '?id=' + encodeURIComponent(t.id);
   const days = tripDays(t), cc = t.countries || [];
-  const link = suggested ? '<a class="trip-card__name" href="?id=' + encodeURIComponent(t.id) + '">' + esc(t.name || 'Trip') + '</a>' : '<span class="trip-card__name">' + esc(t.name || 'Trip') + '</span>';
-  a.innerHTML = '<div class="trip-card__map" data-thumb="' + esc(t.id) + '"><span class="trip-card__ph">' + icon('route', 'ic24') + '</span></div>' +
-    '<div class="trip-card__b"><h3 class="trip-card__t">' + link + '</h3><p class="trip-card__d">' + esc(tripDates(t)) + '</p>' +
-    '<div class="trip-card__row"><span class="trip-card__km">' + km(t.km) + ' km</span><span class="trip-card__meta">' +
-    (cc.length ? '<span title="' + esc(cc.map(countryName).join(', ')) + '">' + plural(cc.length, 'country', 'countries') + '</span>' : '') + '<span>' + plural(days, 'day') + '</span></span></div>' +
-    modeChips(t.by_mode, 'trip-card__chips') + '</div>';
+  const link = suggested ? '<a class="trip-row__name" href="?id=' + encodeURIComponent(t.id) + '">' + esc(t.name || 'Trip') + '</a>' : '<span class="trip-row__name">' + esc(t.name || 'Trip') + '</span>';
+  const meta = [km(t.km) + ' km', plural(days, 'day'),
+    cc.length ? plural(cc.length, 'country', 'countries') : '', t.places != null ? plural(t.places, 'place') : ''].filter(Boolean).join(' · ');
+  el.innerHTML = '<span class="trip-row__map" data-thumb="' + esc(t.id) + '"><span class="trip-row__ph">' + icon('route', 'ic24') + '</span></span>' +
+    '<span class="trip-row__b"><span class="trip-row__top">' + link + '<span class="trip-row__dates">' + esc(tripDates(t)) + '</span></span>' +
+    '<span class="trip-row__meta num">' + esc(meta) + '</span>' + modeRibbon(t.by_mode) + modeKey(t.by_mode) + '</span>';
   if (suggested) {
-    const acts = h('div', 'trip-card__acts');
+    const acts = h('div', 'trip-row__acts');
     const save = h('button', 'btn sm primary', icon('bookmark') + ' Save trip'); save.type = 'button';
     save.setAttribute('aria-label', 'Save ' + (t.name || 'trip') + ', ' + tripDates(t));
     save.onclick = async () => {
       save.disabled = true; save.innerHTML = 'Saving…';
-      try { const s = await saveSuggestion(t); sessionStorage.setItem('trace.trips.flash', JSON.stringify({ text: 'Saved “' + (t.name || 'Trip') + '”.' })); go('?id=' + encodeURIComponent(s.id)); }
+      try { const n = await saveSuggestion(t); sessionStorage.setItem('trace.trips.flash', JSON.stringify({ text: 'Saved “' + (t.name || 'Trip') + '”.' })); go('?id=' + encodeURIComponent(n.id)); }
       catch (e) { save.disabled = false; save.innerHTML = icon('bookmark') + ' Save trip'; toast(e.message); }
     };
     const v = h('a', 'btn sm', 'View'); v.href = '?id=' + encodeURIComponent(t.id);
-    acts.append(save, v); a.querySelector('.trip-card__b').append(acts);
+    acts.append(save, v); el.append(acts);
+  } else {
+    el.insertAdjacentHTML('beforeend', '<span class="trip-row__go" aria-hidden="true">' + icon('chevron-right') + '</span>');
   }
-  return a;
+  return el;
 }
 function suggestedSection(list) {
-  const sec = h('section', 'trips-sugg'); sec.setAttribute('aria-labelledby', 'sugg-t');
-  sec.innerHTML = '<div class="trips-sugg__hd"><h2 class="trips-h2" id="sugg-t">' + icon('sparkles', 'ic20') + 'Suggested trips <span class="dw-badge">' + list.length + '</span></h2>' +
-    '<p class="muted">Trace found these: two or more nights in a row more than 50 km from home. Save the ones that were trips.</p></div>';
-  const g = h('div', 'trips-grid'); for (const t of list) g.append(card(t, true));
+  const sec = h('section', 'sec trip-sugg'); sec.setAttribute('aria-labelledby', 'sugg-t');
+  sec.innerHTML = '<h2 id="sugg-t">Suggested trips <span class="num">' + plural(list.length, 'trip') + '</span></h2>' +
+    '<p class="aside">Two or more nights in a row more than 50 km from home. Save the ones that were trips.</p>';
+  const g = h('div', 'trip-list'); for (const t of list) g.append(tripRow(t, true));
   sec.append(g);
   return sec;
 }
-/* thumbnails: fetch the trip's journeys when the card scrolls into view */
+/* thumbnails: fetch the trip's journeys when the row scrolls into view */
 const thumbIO = 'IntersectionObserver' in window ? new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { thumbIO.unobserve(e.target); drawThumb(e.target); } }, { rootMargin: '200px' }) : null;
 function lazyThumbs(root) { for (const el of root.querySelectorAll('[data-thumb]:not([data-done])')) { el.dataset.done = '1'; if (thumbIO) thumbIO.observe(el); else drawThumb(el); } }
 async function drawThumb(el) {
   try {
     const t = await detail(el.dataset.thumb);
     const js = normJourneys(t.journeys);
-    const keys = (t.days || []).map(d => d.date).sort();
-    const pal = dayPalette(keys.length), colors = new Map(keys.map((k, i) => [k, pal[i]]));
-    const st = (t.stays || []).slice().sort((p, q) => (Date.parse(q.t1) - Date.parse(q.t0)) - (Date.parse(p.t1) - Date.parse(p.t0)))[0];
-    const svg = thumbSVG(js, colors, st ? [st.lon, st.lat] : null);
-    el.innerHTML = svg || '<span class="trip-card__ph"><span>No journeys recorded</span></span>';
-  } catch { el.innerHTML = '<span class="trip-card__ph"><span>Preview unavailable</span></span>'; }
+    const svg = thumbSVG(js);
+    el.innerHTML = svg || '<span class="trip-row__ph"><span>No journeys recorded</span></span>';
+  } catch { el.innerHTML = '<span class="trip-row__ph"><span>Preview unavailable</span></span>'; }
 }
 
 /* ---------------------------------------------------------------- trip page (trips/show) */
@@ -171,62 +184,61 @@ async function showView(id) {
   try { t = await detail(id); }
   catch (e) {
     busy(false); view.innerHTML = '';
-    if (e.status === 404) { view.append(head('Trip not found', [backBtn()]), h('div', 'dw-empty', '<h3>This trip does not exist</h3><p>It may have been deleted.</p><div class="acts"><a class="btn" href="./">Back to trips</a></div>')); return; }
-    view.append(head('Trip', [backBtn()]), failBox(e, () => showView(id))); return;
+    if (e.status === 404) { view.append(head('Trip not found', [backBtn()], 'The trip may have been deleted.'), h('p', 'empty', 'This trip does not exist.')); return; }
+    view.append(head('Trip', [backBtn()], 'The trip could not be loaded.'), failBox(e, () => showView(id))); return;
   }
   busy(false);
   const suggested = t.source === 'suggested' || String(t.id).startsWith('s-');
   document.title = (t.name || 'Trip') + ' · Trips · Trace';
   const journeys = normJourneys(t.journeys);
   const keys = (t.days || []).map(d => d.date).sort();
-  const pal = dayPalette(keys.length), colors = new Map(keys.map((k, i) => [k, pal[i]]));
   const a = Date.parse(t.t0), b = Date.parse(t.t1), d0 = dayKeyOf(a), d1 = dayKeyOf(b);
   view.innerHTML = '';
-  const lay = h('div', 'trip-layout');
-  const mapBox = h('div', 'trip-map'); mapBox.innerHTML = '<div class="trip-map__c" id="tmap" role="region" aria-label="Map of the trip"></div>' +
-    '<button type="button" class="trip-map__fit" id="tfit" title="Fit the whole trip (F)" aria-label="Fit the whole trip" aria-keyshortcuts="F">' + icon('maximize') + '</button>' +
-    (journeys.length ? '' : '<div class="trip-map__none" role="status">' + icon('route', 'ic24') + '<p><b>No journeys recorded</b></p><p class="muted">Nothing moved between these dates.</p></div>');
-  const panel = h('div', 'trip-panel');
-  // header: name + actions
+  /* header: what the trip was, when, and the few things you can do to it */
   const acts = [];
-  const mapA = h('a', 'btn sm icon', icon('map')); mapA.href = `/?start=${d0}&end=${d1}&view=custom`; mapA.title = 'Open in map'; mapA.setAttribute('aria-label', 'Open these days on the map'); acts.push(mapA);
+  const mapA = h('a', 'btn sm', icon('map') + ' Map'); mapA.href = `/?start=${d0}&end=${d1}&view=custom`; mapA.title = 'Open these days on the map';
+  acts.push(mapA);
   acts.push(downloadMenu(d0, d1));
   if (suggested) {
-    const s = h('button', 'btn sm primary', icon('bookmark') + ' Save trip'); s.type = 'button';
-    s.onclick = async () => { s.disabled = true; try { const n = await saveSuggestion(t); sessionStorage.setItem('trace.trips.flash', JSON.stringify({ text: 'Saved “' + (t.name || 'Trip') + '”.' })); go('?id=' + encodeURIComponent(n.id)); } catch (e) { s.disabled = false; toast(e.message); } };
-    acts.push(s);
+    const sv = h('button', 'btn primary', icon('bookmark') + ' Save trip'); sv.type = 'button';
+    sv.onclick = async () => { sv.disabled = true; try { const n = await saveSuggestion(t); sessionStorage.setItem('trace.trips.flash', JSON.stringify({ text: 'Saved “' + (t.name || 'Trip') + '”.' })); go('?id=' + encodeURIComponent(n.id)); } catch (e) { sv.disabled = false; toast(e.message); } };
+    acts.push(sv);
   } else {
     const e = h('a', 'btn sm icon', icon('square-pen')); e.href = '?id=' + encodeURIComponent(t.id) + '&edit=1'; e.title = 'Edit trip'; e.setAttribute('aria-label', 'Edit trip'); acts.push(e);
     const del = h('button', 'btn sm icon danger', icon('trash-2')); del.type = 'button'; del.title = 'Delete trip'; del.setAttribute('aria-label', 'Delete trip');
     del.onclick = () => confirmDelete(t); acts.push(del);
   }
-  const hd = h('div', 'trip-hd');
-  hd.innerHTML = (suggested ? '<p class="trip-kicker">' + icon('sparkles') + 'Suggested trip, not saved yet</p>' : '') +
-    '<div class="trip-hd__top"><h1>' + esc(t.name || 'Trip') + '</h1><div class="trip-hd__a"></div></div>' +
-    '<p class="trip-hd__dates">' + esc(tripDates(t)) + ' <span class="faint">· ' + esc(fmtTime(a)) + ' to ' + esc(fmtTime(b)) + '</span></p>' +
-    '<p class="trip-hd__line">' + km(t.km) + ' km <span aria-hidden="true">·</span> ' + plural(tripDays(t), 'day') + ' <span aria-hidden="true">·</span> ' +
-      (t.places != null ? plural(t.places, 'place') + ' <span aria-hidden="true">·</span> ' : '') +
-      ((t.countries || []).length ? plural(t.countries.length, 'country', 'countries') : '<span class="faint">—</span>') + '</p>' +
-    ((t.countries || []).length ? '<div class="trip-hd__cc">' + t.countries.map(c => '<span class="dw-badge"><span class="dw-cc">' + esc(c) + '</span>' + esc(countryName(c)) + '</span>').join('') + '</div>' : '') +
-    modeChips(t.by_mode, 'trip-hd__modes');
-  for (const x of acts) hd.querySelector('.trip-hd__a').append(x);
-  panel.append(hd);
-  // toolbar
+  const hd = h('header', 'ph trip-ph');
+  const cc = t.countries || [], days = tripDays(t);
+  hd.innerHTML = (suggested ? '<p class="trip-kicker">' + icon('sparkles') + ' Suggested trip, not saved yet</p>' : '') +
+    '<h1>' + esc(t.name || 'Trip') + '</h1><div class="ph-act"></div>' +
+    '<div class="ph-sub"><p class="sub">' + esc(tripDates(t)) + ' · ' + km(t.km) + ' km · ' + plural(days, 'day') +
+      (t.places != null ? ' · ' + plural(t.places, 'place') : '') + (cc.length ? ' · ' + esc(cc.map(countryName).join(', ')) : '') + '</p></div>' +
+    '<div class="trip-hd__modes">' + modeRibbon(t.by_mode) + modeKey(t.by_mode) + '</div>';
+  for (const x of acts) hd.querySelector('.ph-act').append(x);
+  view.append(hd);
+  /* map on the left, days and notes on the right; neither is framed inside a card */
+  const lay = h('div', 'trip-layout');
+  const mapBox = h('div', 'trip-map'); mapBox.innerHTML = '<div class="trip-map__c" id="tmap" role="region" aria-label="Map of the trip"></div>' +
+    '<button type="button" class="trip-map__fit" id="tfit" title="Fit the whole trip (F)" aria-label="Fit the whole trip" aria-keyshortcuts="F">' + icon('maximize') + '</button>' +
+    (journeys.length ? '' : '<div class="trip-map__none" role="status">' + icon('route', 'ic24') + '<p><b>No journeys recorded</b></p><p class="muted">Nothing moved between these dates.</p></div>');
+  const panel = h('div', 'trip-panel');
   const tb = h('div', 'trip-tools');
   const all = h('button', 'btn sm', icon('chevron-down') + ' <span>Show all days</span>'); all.type = 'button'; all.setAttribute('aria-pressed', 'false');
-  tb.append(all); panel.append(tb);
-  // days accordion
+  const daysSec = h('section', 'sec trip-days-sec');
+  daysSec.append(h('h2', null, 'Days', h('span', 'num', plural(keys.length, 'day'))), tb);
+  tb.append(all);
   const acc = h('div', 'trip-days'); acc.setAttribute('aria-label', 'Days');
   const byDay = groupByDay(t, journeys, keys);
-  for (const k of keys) acc.append(dayRow(k, t.days.find(d => d.date === k), byDay[k], colors.get(k)));
-  panel.append(acc);
-  if (t.note) { const n = h('section', 'trip-notes'); n.innerHTML = '<h2>Trip notes</h2><p></p>'; n.querySelector('p').textContent = t.note; panel.append(n); }
+  for (const k of keys) acc.append(dayRow(k, (t.days || []).find(d => d.date === k), byDay[k]));
+  daysSec.append(acc); panel.append(daysSec);
+  if (t.note) { const n = h('section', 'sec trip-notes'); n.innerHTML = '<h2>Trip notes</h2><p></p>'; n.querySelector('p').textContent = t.note; panel.append(n); }
   const back = h('div', 'trip-back'); back.append(backBtn()); panel.append(back);
   lay.append(mapBox, panel); view.append(lay);
 
   // map
   let tm = null;
-  try { tm = await new TripMap($('#tmap'), { onDayClick: k => openDay(k, true) }).init(); tm.setData(journeys, colors); }
+  try { tm = await new TripMap($('#tmap'), { onDayClick: k => openDay(k, true) }).init(); tm.setData(journeys, new Map()); }
   catch (e) { console.warn('map', e); $('#tmap').innerHTML = '<p class="trip-map__err">The map could not start.</p>'; }
   $('#tfit').onclick = () => { if (tm) { closeAll(); tm.selectDay(null); } };
   function closeAll() { for (const d of acc.querySelectorAll('details')) d.open = false; }
@@ -256,7 +268,7 @@ async function showView(id) {
 function backBtn() { const a = h('a', 'btn sm ghost', icon('arrow-left') + ' Back to trips'); a.href = './'; return a; }
 function downloadMenu(d0, d1) {
   const w = h('details', 'dw-dd');
-  w.innerHTML = '<summary class="btn sm icon" title="Download the trip" aria-label="Download the trip">' + icon('download') + '</summary>' +
+  w.innerHTML = '<summary class="btn sm" title="Download the trip" aria-label="Download the trip">' + icon('download') + '</summary>' +
     '<div class="dw-dd__menu" role="menu">' +
     ['gpx', 'geojson', 'csv'].map(f => '<a role="menuitem" href="/api/export?start=' + d0 + '&end=' + d1 + '&format=' + f + '&layer=track" download>' + f.toUpperCase() + '</a>').join('') + '</div>';
   w.addEventListener('keydown', e => { if (e.key === 'Escape') { w.open = false; w.querySelector('summary').focus(); } });
@@ -279,19 +291,17 @@ function groupByDay(t, journeys, keys) {
 }
 const londonMidnight = k => localToUtc(k + 'T00:00');
 function stayName(n) { return !n ? 'Unnamed place' : n === 'home' ? 'Home' : n; }
-function dayRow(k, d, items, color) {
+function dayRow(k, d, items) {
   const det = h('details', 'trip-day'); det.dataset.day = k;
   const js = items.filter(x => x.type === 'journey');
-  // Dawarich shows the first and last point of the day: here the first journey's start and the last journey's end
   const first = js.length ? Math.max(js[0].t0, londonMidnight(k)) : null;
   const last = js.length ? Math.min(Math.max(...js.map(x => x.t1)), londonMidnight(shiftKey(k, 1)) - 60000) : null;
   const dkm = d ? d.km : 0;
-  det.innerHTML = '<summary><span class="trip-day__dot" style="background:' + (dkm > 0 || js.length ? color : 'color-mix(in srgb,var(--text) 30%,transparent)') + '"></span>' +
-    '<span class="trip-day__date">' + esc(fmtKey(k, { weekday: 'short', day: 'numeric', month: 'short' })) + '</span>' +
-    (js.length ? '<span class="trip-day__span">' + fmtTime(first) + ' – ' + fmtTime(last) + '</span>' : '') +
-    '<span class="trip-day__km">' + (dkm > 0 ? (dkm < 1 ? '< 1 km' : km(dkm) + ' km') : (items.length ? 'No journeys' : 'No data')) + '</span>' + icon('chevron-down', 'ic16 trip-day__chev') + '</summary>';
+  det.innerHTML = '<summary><span class="trip-day__date">' + esc(fmtKey(k, { weekday: 'short', day: 'numeric', month: 'short' })) + '</span>' +
+    (js.length ? '<span class="trip-day__span num">' + fmtTime(first) + ' – ' + fmtTime(last) + '</span>' : '') +
+    '<span class="trip-day__km num">' + (dkm > 0 ? (dkm < 1 ? '< 1 km' : km(dkm) + ' km') : (items.length ? 'No journeys' : 'No data')) + '</span>' + icon('chevron-down', 'ic16 trip-day__chev') + '</summary>';
   const body = h('div', 'trip-day__b');
-  if (!items.length) body.innerHTML = '<p class="faint">Nothing recorded this day.</p>';
+  if (!items.length) body.innerHTML = '<p class="aside">Nothing recorded this day.</p>';
   else {
     const ul = h('ol', 'trip-ev');
     for (const x of items) {
@@ -341,10 +351,10 @@ async function formView(id) {
   const title = t ? 'Edit trip' : 'New trip';
   document.title = title + ' · Trips · Trace';
   view.innerHTML = '';
+  view.append(head(title, [backBtn()], 'Name the trip, then pick the days. Times are in the server\'s time zone.'));
   const lay = h('div', 'trip-layout trip-layout--form');
   lay.innerHTML = '<div class="trip-map"><div class="trip-map__c" id="tmap" role="region" aria-label="Map preview of the chosen dates"></div><p class="trip-map__cap" id="fcap" role="status"></p></div>' +
     '<div class="trip-panel"><form class="trip-form" id="tform" novalidate>' +
-      '<h1>' + title + '</h1>' +
       '<div class="dw-alert dw-alert--err" id="ferr" role="alert" hidden></div>' +
       '<div class="f"><label for="f-name">Name</label><input id="f-name" name="name" required maxlength="120" autocomplete="off" placeholder="Lisbon, Summer by the sea, Alps by bike…"></div>' +
       '<div class="f"><label for="f-t0">Started at</label><input id="f-t0" name="t0" type="datetime-local" required aria-describedby="f-tz"></div>' +
@@ -368,8 +378,8 @@ async function formView(id) {
     if (my !== tok) return;
     const seen = new Set(), list = [];
     for (const r of res) for (const j of (r && r.journeys) || []) if (!seen.has(j.id) && Date.parse(j.t1) > a && Date.parse(j.t0) < b) { seen.add(j.id); list.push(j); }
-    const js = normJourneys(list), dk = [...new Set(js.map(j => j.day))].sort(), pal = dayPalette(dk.length);
-    if (tm) { tm.setData(js, new Map(dk.map((k, i) => [k, pal[i]]))); if (js.length) tm.fit(); }
+    const js = normJourneys(list);
+    if (tm) { tm.setData(js, new Map()); if (js.length) tm.fit(); }
     const sum = list.reduce((s, j) => s + (j.km || 0), 0);
     if (!(keys.length > 31)) cap.textContent = js.length ? plural(js.length, 'journey') + ', ' + km(sum) + ' km between these times' : 'No journeys recorded between these times.';
   };

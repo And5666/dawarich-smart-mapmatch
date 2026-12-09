@@ -151,19 +151,33 @@ export async function post(ep, data) {
 }
 
 /* ---------- page frame ---------- */
-/* Dawarich views/shared/_page_header: h1 on the left, actions on the right (stacked on phones) */
+/* The one page header (theme.css .ph): title, one sentence, actions on the right.
+   The sentence needs its own full-width line: theme.css's `.ph .sub` has flex-basis 100% but a 64ch max-width, and the
+   cap shrinks its hypothetical size, so it would sit beside the h1. The wrapper takes the flex row instead. */
 export function pageHeader(title, actions = [], sub) {
-  return h('div', 'dw-head', h('div', 'dw-head__t', h('h1', null, title), sub ? h('p', 'dw-head__sub', sub) : null), actions.length ? h('div', 'dw-head__act', ...actions) : null);
+  return h('header', 'ph', h('h1', null, title), actions.length ? h('div', 'ph-act', ...actions) : null,
+    sub ? h('div', 'ph-sub', h('p', 'sub', sub)) : null);
 }
+/* Buttons are the theme's .btn; the old dw-* modifier names still come in from callers, so map them. */
 export function btn(label, { cls = '', ic, onclick, type = 'button', title, attrs } = {}) {
-  const b = h('button', { type, class: 'dw-btn ' + cls, title, onclick, ...(attrs || {}) });
+  const names = String(cls).split(/\s+/).filter(Boolean);
+  const iconOnly = names.includes('icon') && !label;
+  const set = new Set();
+  for (const n of names) {
+    if (n === 'primary') set.add('primary');
+    else if (n === 'ghost') set.add('ghost');
+    else if (n === 'error') set.add('danger');
+    else if (n === 'text-error') { set.add('ghost'); set.add('danger'); }
+    else if (n === 'sm' || n === 'xs') set.add('sm');
+  }
+  const b = h('button', { type, class: (iconOnly ? 'icon-btn ' : 'btn ') + [...set].join(' '), title, onclick, ...(attrs || {}) });
   if (ic) b.insertAdjacentHTML('beforeend', icon(ic));
   if (label) b.append(h('span', null, label));
   if (!label && title) b.setAttribute('aria-label', title);
   return b;
 }
-/* Dawarich's empty state: dashed box, title, line, one action */
-export function emptyBox(title, text, action) { return h('div', 'dw-empty', h('h3', null, title), text ? h('p', null, text) : null, action || null); }
+/* Empty states are prose: what will appear here and how it gets there, never a dashed placeholder. */
+export function emptyBox(title, text, action) { return h('div', 'dw-empty', h('h3', null, title), text ? h('p', null, text) : null, action ? h('div', 'dw-empty__act', action) : null); }
 export function errorBox(text, retry) {
   return h('div', { class: 'dw-alert dw-alert--error', role: 'alert' }, h('span', { html: icon('alert') }), h('span', null, text), retry ? btn('Try again', { cls: 'sm', onclick: retry }) : null);
 }
@@ -198,21 +212,20 @@ export function flash(text, kind = 'notice', ms = 4200, action) {
   return n;
 }
 
-/* ---------- modal (daisyUI modal: box, title, body, modal-action) ---------- */
+/* ---------- modal (the theme's dialog: head, body, foot) ---------- */
 export function modal({ title, body, actions = [], wide = false, onclose }) {
   const d = h('dialog', { class: 'dw-modal' + (wide ? ' dw-modal--wide' : ''), 'aria-labelledby': 'dwm-t' });
-  const box = h('div', 'dw-modal__box');
-  const x = h('button', { type: 'button', class: 'dw-modal__x', 'aria-label': 'Close', html: icon('x') });
-  box.append(x, h('h3', { class: 'dw-modal__title', id: 'dwm-t' }, title));
-  if (body) box.append(body);
-  const act = h('div', 'dw-modal__action', ...actions); box.append(act);
-  d.append(box); document.body.append(d);
+  const x = h('button', { type: 'button', class: 'icon-btn dw-modal__x', 'aria-label': 'Close', html: icon('x') });
+  d.append(h('div', 'dlg__head', h('h2', { id: 'dwm-t' }, title), x));
+  if (body) d.append(h('div', 'dlg__body', body));
+  if (actions.length) d.append(h('div', 'dlg__foot', ...actions));
+  document.body.append(d);
   const close = v => { if (!d.open) return; d.close(v); };
   x.onclick = () => close('cancel');
   d.addEventListener('click', e => { if (e.target === d) close('cancel'); });
   d.addEventListener('close', () => { onclose && onclose(d.returnValue); setTimeout(() => d.remove(), 0); });
   d.showModal();
-  return { el: d, box, close, act };
+  return { el: d, close, act: d.querySelector('.dlg__foot') };
 }
 /* Dawarich turbo_confirm, as a modal: resolves true / false */
 export function confirmDialog({ title, text, ok = 'Confirm', danger = false, extra }) {

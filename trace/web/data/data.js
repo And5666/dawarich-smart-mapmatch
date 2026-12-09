@@ -18,15 +18,16 @@ const S = { tab: qget('tab') === 'export' ? 'export' : 'imports', imports: null,
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 
 function renderHead() {
-  const tabs = h('div', { class: 'dw-tabs', role: 'tablist', 'aria-label': 'Import or export' });
-  for (const [k, l] of [['imports', 'Imports'], ['export', 'Export']]) {
-    const b = h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.tab === k), id: 'tab-' + k }, l);
-    b.onclick = () => { S.tab = k; qset({ tab: k === 'export' ? 'export' : null }); renderHead(); render(); };
-    tabs.append(b);
-  }
-  $('#head').replaceChildren(pageHeader('Import / export', [], 'Bring in history from other apps and files, or take your data out.'), tabs);
+  $('#head').replaceChildren(pageHeader('Import and export', [], 'Bring in history from other apps and files, or take your data out.'));
 }
-function render() { S.tab === 'export' ? renderExport() : renderImports(); }
+/* One page, three jobs in order: what can come in, what has come in, what can go out.
+   The old ?tab=export link still works: it opens the page at the export section. */
+function render() {
+  const body = $('#body');
+  body.replaceChildren(uploadCard(), importedSection(), exportSection());
+  drawQueue(); drawRecent();
+  if (qget('tab') === 'export') { const sec = $('#export'); if (sec) requestAnimationFrame(() => sec.scrollIntoView({ block: 'start' })); }
+}
 
 /* ================= Imports ================= */
 function uploadCard() {
@@ -37,7 +38,7 @@ function uploadCard() {
   ['dragleave', 'drop'].forEach(ev => zone.addEventListener(ev, () => zone.classList.remove('is-over')));
   zone.addEventListener('drop', e => { e.preventDefault(); queue([...e.dataTransfer.files]); });
   input.onchange = () => { queue([...input.files]); input.value = ''; };
-  const formats = h('aside', 'dt-formats', h('h2', 'dt-formats__h', 'Where do I get my data?'),
+  const formats = h('aside', 'dt-formats', h('h3', 'dt-formats__h', 'Where do I get my data?'),
     h('ul', 'dt-formats__list', ...[
       ['Google Takeout', 'Records.json (all raw locations) or the monthly Semantic Location History files. takeout.google.com → Location History.'],
       ['Google Maps on a phone', 'Timeline export from the Maps app (Settings → Location → Export Timeline data), a .json file.'],
@@ -46,7 +47,8 @@ function uploadCard() {
       ['CSV', 'One fix per row with time, latitude and longitude columns (accuracy, speed, altitude optional).'],
     ].map(([t, d]) => h('li', null, h('span', { class: 'dt-ok', html: icon('circle-check') }), h('span', null, h('b', null, t), h('span', 'dt-formats__d', d))))),
     h('p', 'dt-formats__foot', 'Imported fixes are added as device "import". Nothing already stored is changed; fixes Trace already has are counted, not added twice.'));
-  return h('div', 'dt-upload', h('div', 'dt-upload__main', zone, h('div', { class: 'dt-queue', id: 'queue', 'aria-live': 'polite' })), formats);
+  return h('section', 'sec', h('h2', null, 'What you can import'),
+    h('div', 'dt-upload', h('div', 'dt-upload__main', zone, h('div', { class: 'dt-queue', id: 'queue', 'aria-live': 'polite' })), formats));
 }
 async function sha256(file) {
   if (!crypto.subtle || file.size > MAX) return null;
@@ -143,8 +145,8 @@ function importsTable() {
     const d0 = i.first ? new Date(i.first).toLocaleDateString('en-CA', { timeZone: TZ }) : null, d1 = i.last ? new Date(i.last).toLocaleDateString('en-CA', { timeZone: TZ }) : null;
     const acts = h('div', 'dt-acts');
     if (i.status !== 'failed' && d0) {
-      acts.append(h('a', { class: 'dw-btn ghost xs icon', href: `/?start=${d0}&end=${d1}&view=custom`, title: 'View on map', 'aria-label': 'View on map', html: icon('map') }),
-        h('a', { class: 'dw-btn ghost xs icon', href: `/points/?start=${d0}&end=${d0 === d1 ? d1 : shiftDay(d0, 6) < d1 ? shiftDay(d0, 6) : d1}&device=import`, title: 'View points', 'aria-label': 'View points', html: icon('grid-3x3') }));
+      acts.append(h('a', { class: 'icon-btn', href: `/?start=${d0}&end=${d1}&view=custom`, title: 'View on map', 'aria-label': 'View on map', html: icon('map') }),
+        h('a', { class: 'icon-btn', href: `/points/?start=${d0}&end=${d0 === d1 ? d1 : shiftDay(d0, 6) < d1 ? shiftDay(d0, 6) : d1}&device=import`, title: 'View points', 'aria-label': 'View points', html: icon('grid-3x3') }));
     }
     tb.append(h('tr', { dataset: { id: i.id } },
       h('td', null, h('div', 'dt-name', h('span', { class: 'dt-kind ' + k[2], html: icon(k[1]) }), h('div', 'dt-name__t', h('div', 'dt-name__f', i.filename), h('div', 'dt-name__k', k[0])))),
@@ -155,13 +157,11 @@ function importsTable() {
       h('td', 'nowrap muted dt-created', fDateTime(i.created_at)),
       h('td', 'dt-actcell', acts)));
   }
-  return h('div', 'dw-tablewrap', h('table', 'dw-table dt-table',
-    h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', 'dt-size', 'File size'), h('th', 'num', 'New fixes'), h('th', 'dt-range', 'Covers'), h('th', null, 'Status'), h('th', 'dt-created', 'Created'), h('th', 'dt-actcell', h('span', 'sr', 'Actions')))), tb));
+  return h('table', 'dw-table dt-table',
+    h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', 'dt-size', 'File size'), h('th', 'num', 'New fixes'), h('th', 'dt-range', 'Covers'), h('th', null, 'Status'), h('th', 'dt-created', 'Created'), h('th', 'dt-actcell', h('span', 'sr', 'Actions')))), tb);
 }
-function renderImports() {
-  const body = $('#body');
-  body.replaceChildren(uploadCard(), h('h2', 'dw-sec-title dt-h2', 'Imports'), h('div', { id: 'imptable' }, importsTable()));
-  drawQueue();
+function importedSection() {
+  return h('section', 'sec', h('h2', null, 'What you have imported'), h('div', { id: 'imptable' }, importsTable()));
 }
 let poll = 0;
 async function loadImports() {
@@ -177,27 +177,36 @@ async function loadImports() {
 }
 
 /* ================= Export ================= */
-function renderExport() {
+function choiceRow(name, v, checked, title, desc, ic) {
+  const r = h('label', 'dt-choice', h('input', { type: 'radio', name, value: v, checked, class: 'dw-check' }),
+    ic ? h('span', { class: 'dt-choice__ic', html: icon(ic) }) : null,
+    h('span', 'dt-choice__t', h('b', null, title), h('span', 'dt-choice__d', desc)));
+  return r;
+}
+function exportSection() {
   const last = store.get('trace.export.form') || {};
   const fs = h('input', { class: 'dw-input', type: 'date', id: 'ex-start', value: validKey(last.start) ? last.start : shiftDay(todayKey(), -29), max: todayKey(), required: true });
   const fe = h('input', { class: 'dw-input', type: 'date', id: 'ex-end', value: validKey(last.end) ? last.end : todayKey(), max: todayKey(), required: true });
-  const radios = (name, opts, val) => h('div', { class: 'dt-choices', role: 'radiogroup' }, ...opts.map(([v, t, d, ic]) =>
-    h('label', 'dt-choice', h('input', { type: 'radio', name, value: v, checked: v === val, class: 'dw-check' }), ic ? h('span', { class: 'dt-choice__ic', html: icon(ic) }) : null, h('span', null, h('b', null, t), h('span', 'dt-choice__d', d)))));
-  const fmt = radios('fmt', [['gpx', 'GPX', 'For Strava, Komoot, Garmin and most map apps.', 'route'], ['geojson', 'GeoJSON', 'For QGIS, Dawarich, geojson.io and code.', 'earth'], ['csv', 'CSV', 'For spreadsheets: one fix per row.', 'table']], last.format || 'gpx');
-  const layer = radios('layer', [['raw', 'Raw fixes', 'Every point as recorded, excluded points left out.'], ['track', 'Cleaned track', 'The lines Trace draws: snapped to roads and paths where it could.']], last.layer || 'raw');
-  const msg = h('p', { class: 'dw-hint dt-exmsg', 'aria-live': 'polite' });
+  const fmt = h('div', 'dt-choices', { role: 'radiogroup', 'aria-label': 'Format' },
+    choiceRow('fmt', 'gpx', (last.format || 'gpx') === 'gpx', 'GPX', 'For Strava, Komoot, Garmin and most map apps.', 'route'),
+    choiceRow('fmt', 'geojson', last.format === 'geojson', 'GeoJSON', 'For QGIS, Dawarich, geojson.io and code.', 'earth'),
+    choiceRow('fmt', 'csv', last.format === 'csv', 'CSV', 'For spreadsheets: one fix per row.', 'table'));
+  const layer = h('div', 'dt-choices', { role: 'radiogroup', 'aria-label': 'What to export' },
+    choiceRow('layer', 'raw', (last.layer || 'raw') === 'raw', 'Raw fixes', 'Every point as recorded, excluded points left out.'),
+    choiceRow('layer', 'track', last.layer === 'track', 'Cleaned track', 'The lines Trace draws: snapped to roads and paths where it could.'));
+  const msg = h('p', { class: 'aside dt-exmsg', 'aria-live': 'polite' });
   const presets = h('div', 'dt-presets', ...[['Last 7 days', 6], ['Last 30 days', 29], ['This year', null], ['Last 400 days', 399]].map(([l, n]) =>
     btn(l, { cls: 'sm', onclick: () => { fe.value = todayKey(); fs.value = n == null ? todayKey().slice(0, 4) + '-01-01' : shiftDay(todayKey(), -n); check(); } })));
-  const go = btn('Download export', { cls: 'primary lg', ic: 'download', type: 'submit' });
+  const go = btn('Download export', { cls: 'primary', ic: 'download', type: 'submit' });
   const check = () => {
     const a = fs.value, b = fe.value; if (!validKey(a) || !validKey(b)) { go.disabled = true; return false; }
     const days = Math.round((Date.parse(b) - Date.parse(a)) / 864e5) + 1;
-    if (days < 1) { msg.textContent = 'The first day must be before the last day.'; msg.className = 'dw-hint dt-exmsg is-bad'; go.disabled = true; return false; }
-    if (days > 400) { msg.textContent = `${days} days: one export can hold at most 400 days. Split it into two.`; msg.className = 'dw-hint dt-exmsg is-bad'; go.disabled = true; return false; }
-    msg.textContent = `${days} day${days === 1 ? '' : 's'}, ${fDateY(a + 'T12:00:00Z')} to ${fDateY(b + 'T12:00:00Z')} (local days).`; msg.className = 'dw-hint dt-exmsg'; go.disabled = false; return true;
+    if (days < 1) { msg.textContent = 'The first day must be before the last day.'; msg.className = 'aside dt-exmsg is-bad'; go.disabled = true; return false; }
+    if (days > 400) { msg.textContent = `${days} days: one export can hold at most 400 days. Split it into two.`; msg.className = 'aside dt-exmsg is-bad'; go.disabled = true; return false; }
+    msg.textContent = `${days} day${days === 1 ? '' : 's'}, ${fDateY(a + 'T12:00:00Z')} to ${fDateY(b + 'T12:00:00Z')} (local days).`; msg.className = 'aside dt-exmsg'; go.disabled = false; return true;
   };
   fs.oninput = check; fe.oninput = check;
-  const form = h('form', 'dt-export dw-card',
+  const form = h('form', 'dt-export',
     h('div', 'dt-exrow', h('div', 'dw-field', h('label', { class: 'dw-label', for: 'ex-start' }, 'From'), fs), h('div', 'dw-field', h('label', { class: 'dw-label', for: 'ex-end' }, 'To'), fe)),
     presets, msg,
     h('fieldset', 'dt-fs', h('legend', 'dw-label', 'Format'), fmt),
@@ -216,21 +225,21 @@ function renderExport() {
     drawRecent();
   };
   check();
-  $('#body').replaceChildren(h('div', 'dt-exgrid', form, h('section', 'dt-recent', h('h2', 'dw-sec-title', 'Recent exports'), h('div', { id: 'recent' }))));
-  drawRecent();
+  return h('section', 'sec', { id: 'export' }, h('h2', null, 'What you can export'), form,
+    h('div', 'dt-recent', h('h3', 'dt-sub', 'Recent exports'), h('div', { id: 'recent' })));
 }
 function drawRecent() {
   const r = store.get('trace.export.recent') || [], box = $('#recent'); if (!box) return;
-  if (!r.length) { box.replaceChildren(emptyBox('No exports yet', 'Pick a date range and a format, then download. Exports made in this browser are listed here so you can fetch them again.')); return; }
+  if (!r.length) { box.replaceChildren(h('p', 'empty', 'Exports made in this browser are listed here so you can fetch one again.')); return; }
   const tb = h('tbody');
   for (const x of r) {
     const ic = { gpx: 'route', geojson: 'earth', csv: 'table' }[x.format] || 'file';
-    const a = h('a', { class: 'dw-btn ghost xs icon', href: x.url, download: '', title: 'Download again', 'aria-label': 'Download ' + x.name + ' again', html: icon('arrow-big-down') });
-    tb.append(h('tr', null, h('td', null, h('div', 'dt-name', h('span', { class: 'dt-kind k-' + x.format, html: icon(ic) }), h('div', 'dt-name__t', h('div', 'dt-name__f', x.name),
+    const a = h('a', { class: 'icon-btn', href: x.url, download: '', title: 'Download again', 'aria-label': 'Download ' + x.name + ' again', html: icon('arrow-big-down') });
+    tb.append(h('tr', null, h('td', null, h('div', 'dt-name', h('span', { class: 'dt-kind', html: icon(ic) }), h('div', 'dt-name__t', h('div', 'dt-name__f', x.name),
       h('div', 'dt-name__k', `${x.format.toUpperCase()} · ${x.layer === 'track' ? 'Cleaned track' : 'Raw fixes'}`)))), h('td', 'nowrap muted dt-created', fDateTime(x.at)), h('td', 'dt-actcell', a)));
   }
-  box.replaceChildren(h('div', 'dw-tablewrap', h('table', 'dw-table dt-table', h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', 'dt-created', 'Created'), h('th', 'dt-actcell', h('span', 'sr', 'Actions')))), tb)),
-    h('p', 'dw-hint', 'Kept in this browser only. Each download is made fresh from your data.'));
+  box.replaceChildren(h('table', 'dw-table dt-table', h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', 'dt-created', 'Created'), h('th', 'dt-actcell', h('span', 'sr', 'Actions')))), tb),
+    h('p', 'aside', 'Kept in this browser only. Each download is made fresh from your data.'));
 }
 
 renderHead(); render(); loadImports();

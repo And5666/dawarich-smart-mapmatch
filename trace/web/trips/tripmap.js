@@ -11,7 +11,11 @@ import { routeFeatures } from './vendor/line_prep.js';
 import { css, isDark, dayKeyOf } from '/insights/common.js';
 import { hasWebGL, load2D, newMap, libOf } from '/shell/maplib.js';
 
-/* Dawarich utils/day_route_collections.js PALETTE + generateDayPalette */
+/* The travel palette is the only colour on the map: a route line is coloured by how that piece was travelled, the
+   same as the map page, the matcher and the ribbons in the page. Day grouping is still how the page selects. */
+const MODE_FALLBACK = '#a6a39b';
+const modeColour = m => css('--m-' + (m && m !== 'raw' ? m : 'unknown')) || MODE_FALLBACK;
+/* kept exported for callers that still ask for a day palette (no longer used to colour routes) */
 const PALETTE = ['#6366F1', '#F43F5E', '#10B981', '#F59E0B', '#0EA5E9', '#A855F7', '#F97316', '#14B8A6', '#EC4899', '#84CC16', '#06B6D4', '#D946EF'];
 export function dayPalette(n) {
   if (n === 1) return [PALETTE[0]];
@@ -104,8 +108,9 @@ export class TripMap {
     if (this.ready) this.mount();
   }
   colorExpr() {
-    if (!this.colors.size) return FALLBACK;
-    return ['match', ['get', 'day'], ...[...this.colors].flat(), FALLBACK];
+    const pairs = [];
+    for (const m of ['walk', 'cycle', 'drive', 'train', 'flight', 'raw']) pairs.push(m, modeColour(m));
+    return ['match', ['get', 'mode'], ...pairs, MODE_FALLBACK];
   }
   mount() {
     const m = this.map; if (!m || !this.ready) return;
@@ -149,7 +154,7 @@ export function bbox(coords) {
 
 /* Card thumbnail: the trip's lines as an SVG in Web Mercator, coloured per day (Dawarich previews the routes on a
    small map; a regional basemap may have no tiles there, so the lines alone carry the shape). */
-export function thumbSVG(journeys, colors, focus = null, w = 320, hgt = 200) {
+export function thumbSVG(journeys, colors = null, focus = null, w = 320, hgt = 200) {
   const fc = routeFeatures(journeys);
   // a trip with a flight: frame the destination (ground lines near its longest stay), not the whole flight
   // (or lines far apart without a flight line: flights that are only timeline gaps would show the drive to the
@@ -160,7 +165,7 @@ export function thumbSVG(journeys, colors, focus = null, w = 320, hgt = 200) {
   const near = focus && flew ? c => Math.abs(c[0] - focus[0]) * Math.cos(focus[1] * Math.PI / 180) < 1.4 && Math.abs(c[1] - focus[1]) < 1.4 : null;
   const day = new Map(journeys.map(j => [j.id, j.day]));
   const merc = ([x, y]) => [x / 360 + .5, .5 - Math.log(Math.tan(Math.PI / 4 + Math.max(-85, Math.min(85, y)) * Math.PI / 360)) / (2 * Math.PI)];
-  const lines = fc.features.map(f => ({ day: day.get(f.properties.jid), thin: f.properties.thin, pts: f.geometry.coordinates.map(merc) }));
+  const lines = fc.features.map(f => ({ day: day.get(f.properties.jid), mode: f.properties.mode, thin: f.properties.thin, pts: f.geometry.coordinates.map(merc) }));
   let all = near ? fc.features.filter(f => !f.properties.thin).flatMap(f => f.geometry.coordinates.filter(near)).map(merc) : [];
   if (all.length < 2) all = lines.flatMap(l => l.pts);
   if (!all.length) return '';
@@ -172,5 +177,5 @@ export function thumbSVG(journeys, colors, focus = null, w = 320, hgt = 200) {
     for (const [x, y] of pts) { const X = ox + (x - a) * s, Y = oy + (y - b) * s; if (lx != null && Math.abs(X - lx) < .6 && Math.abs(Y - ly) < .6) continue; p += (p ? 'L' : 'M') + X.toFixed(1) + ' ' + Y.toFixed(1); lx = X; ly = Y; }
     return p; };
   return '<svg viewBox="0 0 ' + w + ' ' + hgt + '" preserveAspectRatio="xMidYMid slice" aria-hidden="true">' +
-    lines.map(l => '<path d="' + path(l.pts) + '" fill="none" stroke="' + (colors.get(l.day) || FALLBACK) + '" stroke-width="' + (l.thin ? 1.25 : 2.25) + '" stroke-opacity="' + (l.thin ? .55 : 1) + '" stroke-linecap="round" stroke-linejoin="round"/>').join('') + '</svg>';
+    lines.map(l => '<path d="' + path(l.pts) + '" fill="none" stroke="' + modeColour(l.mode) + '" stroke-width="' + (l.thin ? 1.25 : 2.25) + '" stroke-opacity="' + (l.thin ? .55 : 1) + '" stroke-linecap="round" stroke-linejoin="round"/>').join('') + '</svg>';
 }

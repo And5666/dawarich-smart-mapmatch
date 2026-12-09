@@ -27,13 +27,15 @@ const nm = n => n ? n.charAt(0).toUpperCase() + n.slice(1) : 'Unnamed place';
 
 /* ---------------- header ---------------- */
 function renderHead() {
-  const tabs = h('div', { class: 'dw-tabs', role: 'tablist', 'aria-label': 'Places or visits' });
-  for (const [k, l] of [['places', 'Places'], ['visits', 'Visits']]) {
-    const b = h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.tab === k), id: 'tab-' + k }, l);
-    b.onclick = () => setTab(k); tabs.append(b);
-  }
   const create = btn('Create place', { cls: 'primary', ic: 'circle-plus', onclick: () => startPick() });
   const head = pageHeader('Places', [create], 'Places Trace knows and the visits it found there. Rename, merge, archive; nothing is ever deleted.');
+  const tabs = h('nav', { class: 'pl-tabs', 'aria-label': 'Places or visits' });
+  for (const [k, l] of [['places', 'Places'], ['visits', 'Visits']]) {
+    const a = h('a', { href: k === 'visits' ? '?tab=visits' : './', class: S.tab === k ? 'is-on' : '' }, l);
+    if (S.tab === k) a.setAttribute('aria-current', 'page');
+    a.onclick = e => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); if (S.tab !== k) setTab(k); };
+    tabs.append(a);
+  }
   $('#head').replaceChildren(head, tabs);
 }
 function setTab(t) {
@@ -81,35 +83,37 @@ function renderList(keepFocus) {
   if (S.tab !== 'places' || S.sel) return;
   const act = document.activeElement, sel = act && act.tagName === 'INPUT' ? [act.selectionStart, act.selectionEnd] : null;
   const wrap = h('div', 'pl-list');
-  wrap.append(filters());
+  wrap.append(h('section', 'sec pl-find', h('h2', null, 'Find a place'), filters()));
   if (S.places == null && !S.err) { wrap.append(skeleton(8)); side.replaceChildren(wrap); return; }
   if (S.err && !S.places) { wrap.append(errorBox('Places could not be loaded. ' + S.err, () => boot())); side.replaceChildren(wrap); return; }
   const l = filtered(), pages = Math.max(1, Math.ceil(l.length / PER));
   S.page = Math.min(Math.max(1, S.page), pages);
-  const info = h('div', 'pl-count dw-muted', l.length ? `Showing ${(S.page - 1) * PER + 1}–${Math.min(l.length, S.page * PER)} of ${fNum(l.length)} place${l.length === 1 ? '' : 's'}` : '');
-  wrap.append(info);
   if (!l.length) {
     wrap.append(S.places.length ? emptyBox('No places match these filters.', 'Try another name, type or status.', btn('Clear filters', { onclick: () => { Object.assign(S, { q: '', type: '', status: 'active', page: 1 }); qset({ q: null, type: null, status: null, page: null }); renderList(); drawMap(); } }))
       : emptyBox('No places yet', 'Places appear when Trace sees you stay somewhere. You can also create one on the map.', btn('Create place', { cls: 'primary', ic: 'circle-plus', onclick: startPick })));
     side.replaceChildren(wrap); return;
   }
-  const tb = h('tbody');
-  for (const p of l.slice((S.page - 1) * PER, S.page * PER)) {
-    const name = h('a', { href: '?place=' + encodeURIComponent(p.id), class: 'pl-name' }, nm(p.name));
-    name.addEventListener('click', e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); openPlace(p.id); });
-    const tr = h('tr', { dataset: { id: p.id } },
-      h('td', null, h('div', 'pl-namecell', typeIcon(p), h('div', 'pl-namecol', name,
-        h('div', 'pl-sub', (TYPE[p.type] || TYPE.place)[0] + (p.kind && p.kind !== 'home' ? ' · ' + ((S.kinds || []).find(x => x.kind === p.kind) || {}).label : ''), p.archived ? h('span', 'dw-badge', 'Archived') : null, p.note ? h('span', 'pl-sub__note', p.note) : null)))),
-      h('td', 'num', fNum(p.visits)),
-      h('td', 'num pl-time', fDur(p.minutes)),
-      h('td', 'nowrap muted pl-last', p.last ? fDateY(p.last) : '—'));
-    tr.addEventListener('mouseenter', () => hover(p.id)); tr.addEventListener('mouseleave', () => hover(null));
-    tb.append(tr);
-  }
-  const table = h('table', 'dw-table pl-table', h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', 'num', 'Visits'), h('th', 'num pl-time', 'Time'), h('th', 'pl-last', 'Last visit'))), tb);
-  wrap.append(h('div', 'dw-tablewrap', table), h('div', 'dw-pagerrow', pager(S.page, pages, p => { S.page = p; qset({ page: p > 1 ? p : null }); renderList(); side.scrollIntoView({ block: 'start', behavior: 'smooth' }); })));
+  wrap.append(h('section', 'sec pl-found', h('h2', null, 'Places', h('span', 'num', l.length ? `${(S.page - 1) * PER + 1}–${Math.min(l.length, S.page * PER)} of ${fNum(l.length)}` : '')),
+    h('div', 'set-group pl-items', ...l.slice((S.page - 1) * PER, S.page * PER).map(placeRow)),
+    h('div', 'dw-pagerrow', pager(S.page, pages, p => { S.page = p; qset({ page: p > 1 ? p : null }); renderList(); side.scrollIntoView({ block: 'start', behavior: 'smooth' }); }))));
   side.replaceChildren(wrap);
   if (keepFocus && act && act.type === 'search') { const n = side.querySelector('input[type=search]'); n.focus(); if (sel) n.setSelectionRange(...sel); }
+}
+/* one repeated item: a place, as a row in the list. Opens the place panel. */
+function placeRow(p) {
+  const name = h('a', { href: '?place=' + encodeURIComponent(p.id), class: 'pl-name' }, nm(p.name));
+  name.addEventListener('click', e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); openPlace(p.id); });
+  const meta = [(TYPE[p.type] || TYPE.place)[0] + (p.kind && p.kind !== 'home' ? ' · ' + ((S.kinds || []).find(x => x.kind === p.kind) || {}).label : ''),
+    p.archived ? 'Archived' : '', p.note || ''].filter(Boolean).join(' · ');
+  const row = h('div', { class: 'pl-item', dataset: { id: p.id } },
+    h('span', 'pl-item__lead', typeIcon(p)),
+    h('span', 'pl-item__main', name, h('span', 'pl-item__sub', meta)),
+    h('span', 'pl-item__stats', h('span', 'pl-item__v num', fNum(p.visits)), h('span', 'pl-item__lab', p.visits === 1 ? 'visit' : 'visits')),
+    h('span', 'pl-item__stats pl-item__time', h('span', 'pl-item__v num', fDur(p.minutes)), h('span', 'pl-item__lab', 'total')),
+    h('span', 'pl-item__last num', p.last ? fDateY(p.last) : '—'));
+  row.addEventListener('mouseenter', () => hover(p.id)); row.addEventListener('mouseleave', () => hover(null));
+  row.querySelector('.pl-name').addEventListener('focus', () => hover(p.id));
+  return row;
 }
 
 /* ---------------- place drawer (views/places/_drawer, map/maplibre/_place_panel) ---------------- */
@@ -130,34 +134,33 @@ async function loadPlaceVisits(p) {
   catch (e) { S.placeVisits[p.id] = { err: e.message }; }
   if (S.sel === p.id) renderDrawer();
 }
-function sec(title, ...kids) { return h('section', 'place-drawer__section', h('h3', 'place-drawer__heading', title), ...kids); }
+function sec(title, ...kids) { return h('section', 'sec place-sec', h('h2', null, title), ...kids); }
 function renderDrawer() {
   const p = byId(S.sel); if (!p) return closePlace();
   const back = btn('Back', { cls: 'ghost sm', ic: 'arrow-left', onclick: closePlace });
-  const tb = h('div', 'place-panel__toolbar', back, h('span', 'dw-muted pl-tb-hint', 'Esc'));
+  const tb = h('div', 'place-panel__toolbar', back, h('span', 'aside pl-tb-hint', 'Esc'));
   const t = TYPE[p.type] || TYPE.place;
   const autoName = /^near /i.test(p.name);
-  const nameH = h('h2', { class: 'place-drawer__name', id: 'pd-name', tabindex: '-1' }, nm(p.name));
-  const header = h('header', 'place-drawer__header', h('div', 'place-drawer__icon pl-tico--' + (p.archived ? 'archived' : p.type), { html: icon(t[1]) }),
-    h('div', 'place-drawer__titles', nameH,
-      p.archived ? h('span', 'dw-badge', 'Archived') : null,
-      h('p', 'place-drawer__location dw-tabular', `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`),
-      h('p', 'place-drawer__source', 'Source: ' + (SOURCE[p.type] || 'Automatic') + (p.type === 'street' && !autoName ? ', renamed by you' : ''))),
+  const nameH = h('h2', { class: 'place-hd__name', id: 'pd-name', tabindex: '-1' }, nm(p.name));
+  const header = h('header', 'place-hd', h('div', 'place-hd__icon pl-tico--' + (p.archived ? 'archived' : p.type), { html: icon(t[1]) }),
+    h('div', 'place-hd__titles', nameH,
+      h('p', 'aside place-hd__loc dw-tabular', `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`),
+      h('p', 'aside place-hd__src', 'Source: ' + (SOURCE[p.type] || 'Automatic') + (p.type === 'street' && !autoName ? ', renamed by you' : '') + (p.archived ? ' · Archived' : ''))),
     btn('Rename', { cls: 'sm', ic: 'square-pen', onclick: () => editDetails(true) }));
   const hint = autoName ? h('div', 'dw-alert dw-alert--info pl-autoname', h('span', { html: icon('info') }),
     h('span', null, 'Trace named this after the nearest street. Give it a name you would use, like "Old flat".'), btn('Rename', { cls: 'sm', onclick: () => editDetails(true) })) : null;
   const avg = p.visits ? p.minutes / p.visits : 0;
-  const stats = h('section', { class: 'place-drawer__stats', 'aria-label': 'Statistics' },
+  const stats = h('div', { class: 'kpis place-kpis', 'aria-label': 'Statistics' },
     ...[['Visits', fNum(p.visits)], ['Total time', fDur(p.minutes)], ['Avg dwell', p.visits ? fDur(avg) : '—']].map(([l, v]) =>
-      h('div', 'place-drawer__stat', h('span', 'place-drawer__stat-label', l), h('span', 'place-drawer__stat-value dw-tabular', v))));
-  const range = h('p', 'pl-range dw-muted', p.first ? `First visit ${fDateY(p.first)} · last visit ${fDateY(p.last)}` : 'No visits yet');
+      h('div', 'kpi', h('span', 'lab', l), h('b', 'num', v))));
+  const range = h('p', 'aside pl-range', p.first ? `First visit ${fDateY(p.first)} · last visit ${fDateY(p.last)}` : 'No visits yet');
 
   /* details: note + folded editor (Edit details) */
-  const det = sec('Note', p.note ? h('p', 'pl-note', p.note) : h('p', 'dw-muted pl-note', 'No note'));
+  const det = sec('Note', p.note ? h('p', 'pl-note', p.note) : h('p', 'aside pl-note', 'No note'));
   const ed = h('details', { class: 'place-drawer__edit', open: S.edit === 'details' });
-  const sum = h('summary', 'dw-btn sm', { html: icon('square-pen') + '<span>Edit details</span>' });
+  const sum = h('summary', 'btn sm', { html: icon('square-pen') + '<span>Edit details</span>' });
   ed.append(sum);
-  const fName = h('input', { class: 'dw-input', id: 'pd-f-name', value: p.name, required: true, maxlength: 255, autocomplete: 'off' });
+  const fName = h('input', { class: 'dw-input', type: 'text', id: 'pd-f-name', value: p.name, required: true, maxlength: 255, autocomplete: 'off' });
   const fNote = h('textarea', { class: 'dw-textarea', id: 'pd-f-note', rows: 3, placeholder: 'Anything to remember about this place' }, p.note || '');
   const save = btn('Save', { cls: 'primary sm', type: 'submit' });
   const form = h('form', 'place-drawer__editor',
@@ -187,7 +190,7 @@ function renderDrawer() {
       } catch (e) { kindSel.disabled = false; flash(e.message, 'error'); }
     });
   kindSel.id = 'pd-kind'; kindSel.setAttribute('aria-label', 'Kind of place');
-  const kindSec = sec('Kind', h('p', 'dw-hint', 'Insights adds up your time per kind of place.'), kindSel);
+  const kindSec = sec('Kind', h('p', 'aside', 'Insights adds up your time per kind of place.'), kindSel);
 
   /* location: radius (place_editor: drag-to-edit replaced by a slider with a live circle) */
   const loc = sec('Location');
@@ -199,8 +202,8 @@ function renderDrawer() {
     const sync = v => { v = Math.max(10, Math.min(500, +v || p.radius_m)); slider.value = v; num.value = v; S.draftRadius = v; rr.lastChild.textContent = v + ' m'; drawMap(); };
     slider.oninput = () => sync(slider.value); num.onchange = () => sync(num.value);
     const sv = btn('Save', { cls: 'primary sm', onclick: async () => { sv.disabled = true; try { await savePlace(p, { radius_m: +slider.value }); S.edit = null; S.draftRadius = null; flash('Radius saved.'); renderDrawer(); drawMap(); } catch (e) { sv.disabled = false; flash(e.message, 'error'); } } });
-    loc.append(h('p', 'dw-hint', 'Stays inside this circle count as visits here. The circle on the map follows the slider.'),
-      h('div', 'pl-radius', slider, num, h('span', 'dw-muted', 'm')),
+    loc.append(h('p', 'aside', 'Stays inside this circle count as visits here. The circle on the map follows the slider.'),
+      h('div', 'pl-radius', slider, num, h('span', 'aside', 'm')),
       h('div', 'dw-row', sv, btn('Cancel', { cls: 'ghost sm', onclick: () => { S.edit = null; S.draftRadius = null; renderDrawer(); drawMap(); } })));
     S.draftRadius = S.draftRadius || p.radius_m;
     setTimeout(() => slider.focus(), 0);
@@ -208,17 +211,18 @@ function renderDrawer() {
 
   /* visits (recent, place_visit_time_range) */
   const vs = sec('Recent visits'); const pv = S.placeVisits[p.id];
-  if (!p.last) vs.append(h('p', 'place-drawer__visits-empty', 'No visits yet'));
+  if (!p.last) vs.append(h('p', 'aside', 'No visits yet'));
   else if (pv === 'loading' || !pv) vs.append(skeleton(3));
-  else if (pv.err) vs.append(h('p', 'place-drawer__visits-empty', 'Visits could not be loaded. ' + pv.err));
-  else if (!pv.length) vs.append(h('p', 'place-drawer__visits-empty', `No visits in the 30 days up to ${fDateY(p.last)}.`));
+  else if (pv.err) vs.append(h('p', 'aside', 'Visits could not be loaded. ' + pv.err));
+  else if (!pv.length) vs.append(h('p', 'aside', `No visits in the 30 days up to ${fDateY(p.last)}.`));
   else {
-    const ul = h('ul', 'place-drawer__visits-list');
+    const ul = h('ul', 'place-visits');
     for (const v of pv.slice(0, 8)) {
       const mins = (Date.parse(v.t1) - Date.parse(v.t0)) / 6e4;
-      ul.append(h('li', 'place-drawer__visit', h('time', { class: 'place-drawer__visit-date dw-tabular', datetime: v.t0 }, fDay(v.t0)),
-        h('span', 'place-drawer__visit-time dw-tabular', `${fTime(v.t0)} → ${dayKey(Date.parse(v.t1)) !== dayKey(Date.parse(v.t0)) ? fDay(v.t1) + ' ' : ''}${fTime(v.t1)} · ${fDur(mins)}`,
-          v.status !== 'confirmed' ? h('span', 'dw-badge ' + (v.status === 'declined' ? 'bad' : 'warn'), v.status === 'declined' ? 'Declined' : 'Suggested') : null)));
+      ul.append(h('li', 'place-visit', h('time', { class: 'place-visit__date dw-tabular', datetime: v.t0 }, fDay(v.t0)),
+        h('span', 'place-visit__time dw-tabular', `${fTime(v.t0)} → ${dayKey(Date.parse(v.t1)) !== dayKey(Date.parse(v.t0)) ? fDay(v.t1) + ' ' : ''}${fTime(v.t1)} · ${fDur(mins)}`),
+        v.status !== 'confirmed' ? h('span', 'st ' + (v.status === 'declined' ? 'crit' : 'warn'), h('span', 'dot'),
+          v.status === 'declined' ? 'Declined' : 'Suggested') : null));
     }
     vs.append(ul);
     const a = h('a', { href: `?tab=visits&start=${shiftDay(dayKey(Date.parse(p.last)), -30)}&end=${dayKey(Date.parse(p.last))}`, class: 'pl-link' }, 'All visits in that month →');
@@ -234,11 +238,11 @@ function renderDrawer() {
     try { await savePlace(p, { archived: !p.archived }); flash(p.archived ? `Archived "${nm(p.name)}".` : `Restored "${nm(p.name)}".`); renderDrawer(); drawMap(); }
     catch (e) { arch.disabled = false; flash(e.message, 'error'); }
   } });
-  man.append(h('div', 'place-drawer__actions', h('h4', 'pl-h4', 'Archive'), h('p', 'dw-hint pl-mhint', p.archived ? 'This place is archived: hidden from lists and the map, history kept.' : 'Hide a place you no longer go to. Nothing is deleted.'), h('div', null, arch)));
-  man.append(h('div', 'place-drawer__actions', h('h4', 'pl-h4', 'Merge duplicate'), h('p', 'dw-hint pl-mhint', 'Two places for the same spot? Merge them: the visits move to the place you keep.'),
-    h('div', null, btn('Merge with another place…', { cls: 'sm', ic: 'merge', onclick: () => mergeDialog(p) }))));
+  man.append(h('div', 'place-act', h('div', 'place-act__t', h('b', null, 'Archive'), h('p', 'aside', p.archived ? 'This place is archived: hidden from lists and the map, history kept.' : 'Hide a place you no longer go to. Nothing is deleted.')), arch));
+  man.append(h('div', 'place-act', h('div', 'place-act__t', h('b', null, 'Merge duplicate'), h('p', 'aside', 'Two places for the same spot? Merge them: the visits move to the place you keep.')),
+    btn('Merge with another place…', { cls: 'sm', ic: 'merge', onclick: () => mergeDialog(p) })));
 
-  side.replaceChildren(h('aside', { class: 'place-panel', 'aria-label': 'Place details' }, tb, h('div', 'place-drawer', header, hint, stats, range, det, kindSec, loc, vs, man)));
+  side.replaceChildren(h('aside', { class: 'place-panel', 'aria-label': 'Place details' }, tb, header, hint, stats, range, det, kindSec, loc, vs, man));
 }
 async function savePlace(p, patch) {
   const r = await post('places/' + encodeURIComponent(p.id), patch);
@@ -352,26 +356,28 @@ function renderVisits() {
     S.vStart = a; S.vEnd = b; qset({ start: a, end: b }); loadVisits(); };
   fs.onchange = apply; fe.onchange = apply;
   const st = select([['', 'All visits'], ['suggested', 'Suggested'], ['confirmed', 'Confirmed'], ['declined', 'Declined']], S.vStatus, v => { S.vStatus = v; qset({ vstatus: v || null }); renderVisits(); drawMap(true); });
-  wrap.append(h('form', { class: 'dw-filter pl-filter', onsubmit: e => e.preventDefault() }, field('From', fs), field('To', fe), field('Status', st)));
+  wrap.append(h('section', 'sec pl-find', h('h2', null, 'Find visits'),
+    h('form', { class: 'dw-filter pl-filter', onsubmit: e => e.preventDefault() }, field('From', fs), field('To', fe), field('Status', st))));
   if (!S.visits && !S.vErr) { wrap.append(skeleton(6)); side.replaceChildren(wrap); return; }
   if (S.vErr) { wrap.append(errorBox('Visits could not be loaded. ' + S.vErr, loadVisits)); side.replaceChildren(wrap); return; }
   const all = S.visits, l = S.vStatus ? all.filter(v => v.status === S.vStatus) : all;
   const n = k => all.filter(v => v.status === k).length;
-  wrap.append(h('div', 'pl-count dw-muted', `${fNum(l.length)} visit${l.length === 1 ? '' : 's'} · ${n('suggested')} suggested · ${n('confirmed')} confirmed · ${n('declined')} declined`));
-  if (!l.length) { wrap.append(emptyBox(all.length ? 'No visits with this status' : 'No visits in these days', all.length ? 'Pick another status.' : 'Trace found no stays between these dates. Try a wider range.')); side.replaceChildren(wrap); return; }
+  wrap.append(h('section', 'sec pl-found', h('h2', null, 'Visits', h('span', 'num', `${fNum(l.length)} visit${l.length === 1 ? '' : 's'} · ${n('suggested')} suggested · ${n('confirmed')} confirmed`)),
+    (!l.length ? emptyBox(all.length ? 'No visits with this status' : 'No visits in these days', all.length ? 'Pick another status.' : 'Trace found no stays between these dates. Try a wider range.') : null)));
+  if (!l.length) { side.replaceChildren(wrap); return; }
   const byDay = new Map();
   for (const v of [...l].sort((a, b) => Date.parse(b.t0) - Date.parse(a.t0))) { const k = dayKey(Date.parse(v.t0)); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(v); }
   for (const [k, vs] of byDay) {
     const ul = h('ul', 'pl-vlist');
     for (const v of vs) ul.append(visitRow(v));
-    wrap.append(h('section', 'pl-vday', h('h3', 'pl-vday__h', fLong(k + 'T12:00:00Z'), h('span', 'dw-muted', ` · ${vs.length}`)), ul));
+    wrap.append(h('section', 'pl-vday', h('h3', 'pl-vday__h', fLong(k + 'T12:00:00Z'), h('span', 'num', ` · ${vs.length}`)), ul));
   }
   side.replaceChildren(wrap);
 }
 function visitRow(v) {
   const mins = (Date.parse(v.t1) - Date.parse(v.t0)) / 6e4, cross = dayKey(Date.parse(v.t1)) !== dayKey(Date.parse(v.t0));
   const [sl, sc] = VST[v.status] || VST.suggested;
-  const li = h('li', { class: 'visit-row pl-vrow' + (S.vSel === v.seg_id ? ' is-sel' : '') + ' is-' + v.status, tabindex: '0', role: 'button', 'aria-label': `${v.name}, ${fTime(v.t0)}, ${sl}`, dataset: { seg: v.seg_id } });
+  const li = h('li', { class: 'pl-vrow' + (S.vSel === v.seg_id ? ' is-sel' : '') + ' is-' + v.status, tabindex: '0', role: 'button', 'aria-label': `${v.name}, ${fTime(v.t0)}, ${sl}`, dataset: { seg: v.seg_id } });
   const nameEl = v.place_id && byId(v.place_id) ? h('a', { href: '?place=' + encodeURIComponent(v.place_id), class: 'pl-vname' }, nm(v.name)) : h('span', 'pl-vname', nm(v.name));
   if (nameEl.tagName === 'A') nameEl.onclick = e => { e.preventDefault(); e.stopPropagation(); setTab('places'); openPlace(v.place_id); };
   const acts = h('div', 'pl-vact');
@@ -388,7 +394,7 @@ function visitRow(v) {
   li.append(h('div', 'visit-row__time dw-tabular', fTime(v.t0)),
     h('div', 'visit-row__rail', h('span', 'visit-status-dot')),
     h('div', 'visit-row__content', h('div', 'visit-row__title', nameEl),
-      h('div', 'visit-row__meta dw-tabular', `${fTime(v.t0)} → ${cross ? fDay(v.t1) + ' ' : ''}${fTime(v.t1)} · ${fDur(mins)}`, h('span', 'dw-badge ' + sc, sl))),
+      h('div', 'visit-row__meta dw-tabular', `${fTime(v.t0)} → ${cross ? fDay(v.t1) + ' ' : ''}${fTime(v.t1)} · ${fDur(mins)}`, h('span', 'st ' + (v.status === 'confirmed' ? 'good' : v.status === 'declined' ? 'crit' : 'warn'), h('span', 'dot'), sl))),
     acts);
   const pick = () => { S.vSel = S.vSel === v.seg_id ? null : v.seg_id; side.querySelectorAll('.pl-vrow').forEach(n => n.classList.toggle('is-sel', +n.dataset.seg === S.vSel)); drawMap(); if (S.vSel && mm.map) mm.map.easeTo({ center: [v.lon, v.lat], zoom: Math.max(mm.map.getZoom(), 15), duration: 400 }); };
   li.addEventListener('click', pick);

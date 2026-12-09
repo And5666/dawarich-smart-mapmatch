@@ -34,32 +34,34 @@ function renderList() {
   const apply = () => { if (!validKey(fs.value) || !validKey(fe.value)) return; let a = fs.value, b = fe.value; if (a > b) [a, b] = [b, a]; S.start = a; S.end = b; qset({ start: a, end: b }); load(); };
   fs.onchange = apply; fe.onchange = apply;
   fq.addEventListener('input', debounce(() => { S.q = fq.value.trim(); renderList(); drawMap(); const n = side.querySelector('input[type=search]'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 150));
-  const wrap = h('div', 'nt-list', h('form', { class: 'dw-filter', role: 'search', onsubmit: e => e.preventDefault() }, field('Search', fq, 'grow'), field('From', fs), field('To', fe)));
+  const wrap = h('div', 'nt-list', h('section', 'sec nt-find', h('h2', null, 'Find notes'),
+    h('form', { class: 'dw-filter', role: 'search', onsubmit: e => e.preventDefault() }, field('Search', fq, 'grow'), field('From', fs), field('To', fe))));
   if (!S.notes && !S.err) { wrap.append(skeleton(5)); side.replaceChildren(wrap); return; }
   if (S.err) { wrap.append(errorBox('Notes could not be loaded. ' + S.err, load)); side.replaceChildren(wrap); return; }
   const l = shown();
   if (!l.length) {
-    wrap.append(S.notes.length ? emptyBox('No notes match', 'Try other words or dates.') :
+    wrap.append(h('section', 'sec', h('h2', null, 'Notes'), S.notes.length ? emptyBox('No notes match', 'Try other words or dates.') :
       emptyBox('No notes yet', 'Write down what happened on a day or at a place: a ride, a meal, who you met. Notes show on the map too.',
-        btn('New note', { cls: 'primary', ic: 'plus', onclick: () => openEditor(null) })));
+        btn('New note', { cls: 'primary', ic: 'plus', onclick: () => openEditor(null) }))));
     side.replaceChildren(wrap); return;
   }
-  wrap.append(h('p', 'nt-count dw-muted', `${l.length} note${l.length === 1 ? '' : 's'} between ${fDateY(S.start + 'T12:00:00Z')} and ${fDateY(S.end + 'T12:00:00Z')}`));
-  const byDay = new Map();
-  for (const n of l) { const k = dayKey(Date.parse(n.noted_at)); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(n); }
-  for (const [k, ns] of byDay) {
-    const ul = h('ul', 'nt-day__list');
-    for (const n of ns) {
-      const a = h('a', { href: '?note=' + encodeURIComponent(n.id), class: 'nt-item' + (S.sel === n.id ? ' is-sel' : '') },
-        h('time', { class: 'nt-item__time dw-tabular', datetime: n.noted_at }, fTime(n.noted_at)),
-        h('span', 'nt-item__main', h('span', 'nt-item__title', n.title || firstLine(n.body) || 'Untitled note'), n.body && n.title ? h('span', 'nt-item__body', n.body) : null),
-        n.lat != null ? h('span', { class: 'nt-item__pin', title: 'Has a spot on the map', html: icon('map-pin') }) : h('span'));
-      a.onclick = e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); openEditor(n); };
-      a.onmouseenter = () => { S.sel = n.id; drawMap(); }; a.onmouseleave = () => { S.sel = null; drawMap(); };
-      ul.append(h('li', null, a));
-    }
-    wrap.append(h('section', 'nt-day', h('h3', 'nt-day__h', fLong(k + 'T12:00:00Z')), ul));
-  }
+  wrap.append(h('section', 'sec', h('h2', null, 'Notes', h('span', 'num', `${l.length} note${l.length === 1 ? '' : 's'} · ${fDateY(S.start + 'T12:00:00Z')} – ${fDateY(S.end + 'T12:00:00Z')}`)),
+    ...(() => { const out = []; const byDay = new Map();
+      for (const n of l) { const k = dayKey(Date.parse(n.noted_at)); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(n); }
+      for (const [k, ns] of byDay) {
+        const ul = h('ul', 'nt-day__list');
+        for (const n of ns) {
+          const a = h('a', { href: '?note=' + encodeURIComponent(n.id), class: 'nt-item' + (S.sel === n.id ? ' is-sel' : '') },
+            h('time', { class: 'nt-item__time dw-tabular', datetime: n.noted_at }, fTime(n.noted_at)),
+            h('span', 'nt-item__main', h('span', 'nt-item__title', n.title || firstLine(n.body) || 'Untitled note'), n.body && n.title ? h('span', 'nt-item__body', n.body) : null),
+            n.lat != null ? h('span', { class: 'nt-item__pin', title: 'Has a spot on the map', html: icon('map-pin') }) : h('span'));
+          a.onclick = e => { if (e.ctrlKey || e.metaKey) return; e.preventDefault(); openEditor(n); };
+          a.onmouseenter = () => { S.sel = n.id; drawMap(); }; a.onmouseleave = () => { S.sel = null; drawMap(); };
+          ul.append(h('li', null, a));
+        }
+        out.push(h('section', 'nt-day', h('h3', 'nt-day__h', fLong(k + 'T12:00:00Z')), ul));
+      }
+      return out; })()));
   side.replaceChildren(wrap);
 }
 const firstLine = s => (s || '').split('\n')[0].slice(0, 80);
@@ -78,7 +80,7 @@ function openEditor(n, push = true) {
 function closeEditor() { S.edit = null; draftSpot = null; S.sel = null; qset({ note: null, new: null, date: null }); render(); drawMap(); }
 function renderEditor() {
   const e = S.edit, isNew = !e.id;
-  const title = h('input', { class: 'dw-input', maxlength: 200, value: e.title || '', placeholder: 'e.g. Ride to Clevedon', autocomplete: 'off' });
+  const title = h('input', { class: 'dw-input', type: 'text', maxlength: 200, value: e.title || '', placeholder: 'e.g. Ride to Clevedon', autocomplete: 'off' });
   const body = h('textarea', { class: 'dw-textarea', rows: 6, maxlength: 10000, placeholder: 'What happened here?' }, e.body || '');
   const when = h('input', { class: 'dw-input', type: 'datetime-local', required: true, value: msToLocalInput(Date.parse(e.noted_at)), max: '9999-12-31T23:59' });
   const spot = h('p', 'nt-spot dw-tabular');
@@ -94,7 +96,7 @@ function renderEditor() {
     h('div', 'dw-field', h('label', { class: 'dw-label', for: 'nt-body' }, 'Note'), Object.assign(body, { id: 'nt-body' })),
     h('div', 'dw-field', h('label', { class: 'dw-label', for: 'nt-when' }, 'When (local time)'), Object.assign(when, { id: 'nt-when' })),
     h('div', 'dw-field', h('span', 'dw-label', 'Place (optional)'), spot),
-    h('div', 'dw-modal__action nt-actions', del, h('span', 'dw-spacer'), btn('Cancel', { cls: 'ghost', onclick: closeEditor }), save));
+    h('div', 'nt-actions', del, h('span', 'dw-spacer'), btn('Cancel', { cls: 'ghost', onclick: closeEditor }), save));
   form.onsubmit = async ev => {
     ev.preventDefault();
     const ms = localToMs(when.value);
@@ -113,7 +115,7 @@ function renderEditor() {
     } catch (err) { save.disabled = false; flash(err.message, 'error'); }
   };
   const tb = h('div', 'place-panel__toolbar nt-tb', btn('Back', { cls: 'ghost sm', ic: 'arrow-left', onclick: closeEditor }), h('span', 'dw-muted nt-tbhint', isNew ? 'New note' : 'Written ' + fDateY(e.created_at || e.noted_at)));
-  side.replaceChildren(h('div', 'nt-editor', tb, h('div', 'nt-card', h('h2', 'nt-h', isNew ? 'New note' : 'Edit note'), form)));
+  side.replaceChildren(h('aside', { class: 'nt-editor', 'aria-label': isNew ? 'New note' : 'Edit note' }, tb, h('section', 'sec nt-formsec', h('h2', 'nt-h', isNew ? 'New note' : 'Edit note'), form)));
   setTimeout(() => (isNew ? title : body).focus(), 0);
 }
 async function remove(n) {
