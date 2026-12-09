@@ -21,7 +21,8 @@ function title(text, sub) { $('#title').textContent = text; $('#sub').textConten
 
 function paint() {
   const first = mode === 'setup' || mode === 'join';
-  const asking = mode === 'accounts' || mode === 'legacy-password';
+  const usable = mode === 'setup' || mode === 'join' || mode === 'accounts' || mode === 'legacy' || mode === 'legacy-password';
+  $('#f').hidden = !usable;                 // the form stays out of the way until the server has said what it wants
   show('#name-row', first);
   show('#email-row', first || mode === 'accounts');
   show('#pw2-row', first);
@@ -48,11 +49,9 @@ function paint() {
     $('#foot').textContent = 'The old single password stops working once this account exists.';
   } else if (mode === 'off') {
     title('Sign-in is off', 'This server runs behind its own sign-in.');
-    $('#f').hidden = true;
     $('#foot').textContent = 'Your reverse proxy or VPN does the signing in. Open the map.';
   } else if (mode === 'unset') {
     title('Not set up yet', 'This server has neither a password nor an account.');
-    $('#f').hidden = true;
     $('#foot').textContent = 'Start Trace with TRACE_PASSWORD set, or create the owner account from here.';
   } else if (mode === 'accounts') { /* handled above */ }
   document.body.dataset.mode = mode;
