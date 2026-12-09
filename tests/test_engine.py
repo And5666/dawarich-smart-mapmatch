@@ -1915,3 +1915,14 @@ def test_a_drive_gap_with_no_car_way_is_not_drawn(fake_valhalla):
     b = {"lat": LAT0 + 0.001, "lon": LON0, "timestamp": T0 + 120}
     pc = _filled(a, [], b, "drive", "fill", 0)
     assert pc["kind"] == "straight" and pc.get("unlinked") is True
+
+
+def test_a_drive_straight_through_buildings_is_not_drawn(monkeypatch):
+    """With a basemap, a two-point drive straight through a building is unlinked, not drawn (engine 2.13.8)."""
+    from mapmatch.engine import assemble, ground
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(ground, "blocked", lambda *a: "buildings")
+    coords = [[LAT0, LON0, T0], [LAT0 + 0.0008, LON0, T0 + 60]]
+    seg = {"mode": "drive", "pieces": [{"kind": "straight", "coords": coords, "km": 0.09, "n_in": 0}]}
+    assemble.unlink([seg])
+    assert seg["pieces"][0].get("unlinked") is True

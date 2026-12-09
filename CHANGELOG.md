@@ -1,3 +1,17 @@
+# Changes
+
+## 2.13.8
+
+A straight line through buildings is not drawn, for a drive as well as for a walk or a ride, and the Trace
+deployment now gives the engine the basemap, so the building, water and bridge checks are on.
+
+- **`assemble.unlink`.** With a basemap, a two-point straight or join piece of a drive that runs through buildings is
+  marked `unlinked` like the walk and cycle ones, so the map shows a gap instead of a line through a house. A kept GPS
+  line is cut at a step the basemap blocks for every mode; before, only walk and cycle were.
+- **Deployment.** `MAPMATCH_GROUND_PMTILES=/data/basemap.pmtiles` in stack 47: the engine knows water, buildings and
+  bridges. Without it every answer is "no".
+- Tests: 1 new (a drive straight through a building is not drawn).
+
 ## 2.13.7
 
 A drive gap is never drawn as a walk or cycle way, and a drive gap with no car way is not drawn at all. Engine 2.13.0
