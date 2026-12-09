@@ -1441,9 +1441,9 @@ def test_a_mountain_bike_descent_held_above_40_is_still_a_ride(fake_valhalla):
     assert mode == "cycle"
 
 
-def test_a_short_car_gap_with_no_car_route_takes_the_walking_route(fake_valhalla, monkeypatch):
-    """2.13.0 dropped the walking-profile fallback for every mode. Kept in 2.13.1: without it the gap
-    is a straight line through the houses (on a real history one drive lost 1.5 km of route)."""
+def test_a_short_car_gap_with_no_car_route_keeps_the_recorded_fix(fake_valhalla, monkeypatch):
+    """2.13.1 kept the walking-profile fallback so a drive gap was not a straight line through houses.
+    2.13.7 leaves the recorded fix instead: a car is never drawn down a footway."""
     def post(path, body, timeout=120.0):
         if path == "/route" and body.get("costing") == "auto":
             raise valhalla.ValhallaError("HTTP 400: no route")
@@ -1454,7 +1454,7 @@ def test_a_short_car_gap_with_no_car_route_takes_the_walking_route(fake_valhalla
     mid = {"lat": offset(LAT0, LON0, 75, 5)[0], "lon": offset(LAT0, LON0, 75, 5)[1], "timestamp": T0 + 15}
     b = {"lat": lat, "lon": lon, "timestamp": T0 + 30}
     out = fill(a, [mid], b, "drive")
-    assert out["kind"] == "filled", out.get("why")
+    assert out["kind"] == "raw" and len(out["coords"]) == 3, out.get("why")
 
 
 # ---------------------------------------------------------------- water (2.13.2)
@@ -1887,3 +1887,42 @@ def test_a_walk_stop_link_is_on_foot(fake_valhalla, monkeypatch):
     pts = track(WALK, start=offset(LAT0, LON0, 40, 0))
     match_trip(pts, None, {"stops": {"start": (LAT0, LON0)}})
     assert profiles[-1] == "pedestrian", profiles
+
+
+def test_a_drive_gap_is_routed_as_a_car_only(fake_valhalla, monkeypatch):
+    """A slow drive gap must not borrow the cycle or walking way: it asks for auto or is left unconnected (2.13.6)."""
+    profiles = []
+
+    def post(path, body, timeout=120.0):
+        if path == "/route":
+            profiles.append(body.get("costing"))
+        return fake_valhalla(path, body, timeout)
+
+    monkeypatch.setattr(valhalla, "post", post)
+    from mapmatch.engine import fill
+    a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
+    b = {"lat": LAT0, "lon": LON0 + 0.001, "timestamp": T0 + 50}   # 70 m in 50 s: walking pace
+    got = fill._any_route(a, b, "drive", 70.0, set())
+    assert got and got[0] == "drive"
+    assert set(profiles) == {"auto"}, profiles
+
+
+def test_a_drive_gap_with_no_car_way_is_not_drawn(fake_valhalla):
+    """A drive gap the car profile cannot route is left a gap, not a straight line through houses (2.13.7)."""
+    from mapmatch.engine.assemble import _filled
+    fake_valhalla.fail_route = True
+    a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
+    b = {"lat": LAT0 + 0.001, "lon": LON0, "timestamp": T0 + 120}
+    pc = _filled(a, [], b, "drive", "fill", 0)
+    assert pc["kind"] == "straight" and pc.get("unlinked") is True
+
+
+def test_a_drive_straight_through_buildings_is_not_drawn(monkeypatch):
+    """With a basemap, a two-point drive straight through a building is unlinked, not drawn (engine 2.13.8)."""
+    from mapmatch.engine import assemble, ground
+    monkeypatch.setattr(ground, "available", lambda: True)
+    monkeypatch.setattr(ground, "blocked", lambda *a: "buildings")
+    coords = [[LAT0, LON0, T0], [LAT0 + 0.0008, LON0, T0 + 60]]
+    seg = {"mode": "drive", "pieces": [{"kind": "straight", "coords": coords, "km": 0.09, "n_in": 0}]}
+    assemble.unlink([seg])
+    assert seg["pieces"][0].get("unlinked") is True

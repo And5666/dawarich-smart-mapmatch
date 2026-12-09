@@ -25,12 +25,44 @@ A redesign of the Trace app, and accounts in place of the shared password.
 - **Map matcher.** Clicking a journey opens an inspector built around the part that is wrong: a route ribbon of the
   recorded fixes and the matched pieces (coloured by mode, holes hatched) that you drag across to select a stretch or
   click to select a piece, on the ribbon or on the map. What you can do depends on what is selected, the deep
-  controls sit behind one disclosure, and undo is always one click.
+  controls sit behind one disclosure, and undo is always one click. The map draws the recording first: a solid ink
+  line through the kept fixes with the fixes as the loud points, and the engine's route as a thin line under it, so
+  the two can be compared. A fix can be dragged to where it really was (an append-only `fix_move` edit the engine
+  applies; the raw row is untouched). Every edit matches that journey in the request and redraws immediately; the
+  background pass is only the fallback when the engine fails or is slow.
 - **Settings.** Nine sections instead of five thin tabs, each reporting what the server is doing: Account, Household,
   Devices, Integrations (Valhalla and Photon with a live reachability check, basemap, time zone, public URL), Matching
   (engine version and the defaults that decide how journeys are matched), Jobs (background pass, last result, next run,
   and the long actions with progress), Data, Map and About. Values set by the environment say so rather than offering
   an input that would do nothing.
+## 2.13.8
+
+A straight line through buildings is not drawn, for a drive as well as for a walk or a ride, and the Trace
+deployment now gives the engine the basemap, so the building, water and bridge checks are on.
+
+- **`assemble.unlink`.** With a basemap, a two-point straight or join piece of a drive that runs through buildings is
+  marked `unlinked` like the walk and cycle ones, so the map shows a gap instead of a line through a house. A kept GPS
+  line is cut at a step the basemap blocks for every mode; before, only walk and cycle were.
+- **Deployment.** `MAPMATCH_GROUND_PMTILES=/data/basemap.pmtiles` in stack 47: the engine knows water, buildings and
+  bridges. Without it every answer is "no".
+- Tests: 1 new (a drive straight through a building is not drawn).
+
+## 2.13.7
+
+A drive gap is never drawn as a walk or cycle way, and a drive gap with no car way is not drawn at all. Engine 2.13.0
+stopped a drive being matched on footpaths, but the gap filler still tried the pedestrian route for a short drive gap
+(a car route sent round the block by a one-way made the walk the only one that fitted) and then drew it as a drive.
+At Southway to Beckingham Road, Guildford, 2026-09-22 a 50 s, 106 m drive gap went down the footway; a lot of the
+first-point gaps did the same.
+
+- **`fill.fill`.** A drive's short gap no longer gets the pedestrian fallback; only a ride keeps it. The car route is
+  tried first and judged on its own.
+- **`fill._any_route`.** A long drive gap is routed by the car profile only. When the car way does not fit, the gap
+  is left unconnected instead of borrowing a footway or cycleway.
+- **`assemble._filled`.** A drive gap that comes back `straight` (no car way at all) is marked `unlinked`, so the map
+  shows a gap instead of a straight line through houses. It still counts in the distance.
+- Tests: 2 new (a slow drive gap asks only for `auto`; a drive straight gap is not drawn).
+- Tests: 1 new (a slow drive gap asks only for `auto`).
 
 ## 2.13.4
 
