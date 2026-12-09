@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from psycopg.types.json import Jsonb
 
+from . import db
 from .config import TZ_NAME
 from .parse import _ts
 from .places import Bad, Missing, _clean_text, _num
@@ -132,7 +133,8 @@ def update_note(conn, nid: int, b: dict) -> dict:
 COLS = "f.id, f.ts, f.lat, f.lon, f.acc, f.speed, f.alt, f.battery, d.slug, f.source, f.stream, (x.fix_id IS NOT NULL)"
 
 
-def points(conn, t0, t1, device, source, limit, offset, order="desc") -> dict:
+def points(conn, t0, t1, device, source, limit, offset, order="desc",
+           owners: list[int] | None = None, include_unowned: bool = False) -> dict:
     where, args = ["true"], []
     if t0 is not None:
         where.append("f.ts >= %s"); args.append(t0)
@@ -142,6 +144,9 @@ def points(conn, t0, t1, device, source, limit, offset, order="desc") -> dict:
         where.append("d.slug = %s"); args.append(device)
     if source:
         where.append("f.source = %s"); args.append(source)
+    clause, oargs = db.owner_filter("f", owners, include_unowned)
+    if clause:
+        where.append(clause.removeprefix(" AND ")); args += oargs
     w = " AND ".join(where)
     base = "FROM fix f JOIN device d ON d.id = f.device_id LEFT JOIN excluded_fix x ON x.fix_id = f.id WHERE " + w
     total = conn.execute("SELECT count(*) FROM fix f JOIN device d ON d.id = f.device_id WHERE " + w, args).fetchone()[0]
@@ -152,11 +157,21 @@ def points(conn, t0, t1, device, source, limit, offset, order="desc") -> dict:
     return {"total": total, "points": [dict(zip(keys, r)) for r in cur.fetchall()]}
 
 
-def devices(conn) -> list[dict]:
+def devices(conn, owners: list[int] | None = None, include_unowned: bool = False) -> list[dict]:
     # per device from the (device_id, ts) index alone (joining every fix row to its device read the whole table)
-    cur = conn.execute("SELECT d.slug, d.kind, f.first, f.last, coalesce(f.n, 0), d.token_hash IS NOT NULL FROM device d LEFT JOIN "
-                       "(SELECT device_id, min(ts) AS first, max(ts) AS last, count(*) AS n FROM fix GROUP BY device_id) f ON f.device_id = d.id "
-                       "ORDER BY f.last DESC NULLS LAST")
+    clause, oargs = db.owner_filter("fx", owners, include_unowned)
+    where, wargs = "", []
+    if owners is not None:
+        # only devices that are the viewer's or that have fixes the viewer may see: another member's phone name and
+        # pairing state are not the household's business
+        where = " WHERE (f.device_id IS NOT NULL OR d.owner_id = ANY(%s)" + \
+                (" OR d.owner_id IS NULL)" if include_unowned else ")")
+        wargs = [list(owners)]
+    cur = conn.execute(
+        "SELECT d.slug, d.kind, f.first, f.last, coalesce(f.n, 0), d.token_hash IS NOT NULL FROM device d LEFT JOIN "
+        "(SELECT fx.device_id, min(fx.ts) AS first, max(fx.ts) AS last, count(*) AS n FROM fix fx "
+        "WHERE true" + clause + " GROUP BY fx.device_id) f ON f.device_id = d.id" + where +
+        " ORDER BY f.last DESC NULLS LAST", oargs + wargs)
     return [dict(zip(("slug", "kind", "first", "last", "fixes", "paired"), r)) for r in cur.fetchall()]
 
 

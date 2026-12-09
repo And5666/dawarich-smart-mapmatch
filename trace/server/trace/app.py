@@ -41,6 +41,7 @@ async def _http_error(request: Request, exc: HTTPException):
 
 
 app.include_router(auth.router)
+app.include_router(auth.family_router)
 app.include_router(appapi.router)
 app.include_router(webapi.router)
 app.include_router(matcher.router)
@@ -142,12 +143,15 @@ def _key_hash(request: Request, api_key: str) -> str:
 
 def _store(kh: str, fixes: list[dict], kind: str) -> int:
     with db.pool().connection() as conn:
-        slug = db.key_device(conn, kh)
+        slug, owner = db.key_target(conn, kh)
         if slug is None:
             _bump(refused=1)
             raise HTTPException(401, "unknown or revoked key")
+        if owner is None:                    # a key from before accounts: its device still says whose phone it is
+            owner = db.device_owner(conn, slug)
         for f in fixes:
             f["device_slug"] = slug
+            f["owner_id"] = owner
         new = db.insert_fixes(conn, fixes)
     _bump(batches=1, fixes=len(fixes), new=new, **{kind: 1})
     return new
@@ -192,41 +196,54 @@ def _json(o) -> Response:
     return Response(db.dumps(o), media_type="application/json")
 
 
+def _vis_args(vis: dict | None) -> dict:
+    """Keyword arguments for a read helper from auth.visibility(); empty when nothing is filtered (legacy install)."""
+    return {} if vis is None else {"owners": vis["owners"], "include_unowned": vis["include_unowned"]}
+
+
 @app.get("/api/day")
-def api_day(d: date = Query(alias="date")):
+def api_day(request: Request, d: date = Query(alias="date"), owner: str | None = None):
+    """Raw fixes of a local day. `owner=<id>` (or all) limits them to people whose raw fixes you may see; without an
+    account (legacy password install) nothing is filtered, as before."""
     t0, t1 = _local_day(d)
+    vis = auth.visibility(request, "raw", owner)
     with db.pool().connection() as conn:
-        return _json({"date": d.isoformat(), "tz": TZ_NAME, "fixes": db.day_fixes(conn, t0, t1)})
+        return _json({"date": d.isoformat(), "tz": TZ_NAME, "fixes": db.day_fixes(conn, t0, t1, **_vis_args(vis))})
 
 
 @app.get("/api/range")
-def api_range(start: datetime, end: datetime):
+def api_range(request: Request, start: datetime, end: datetime, owner: str | None = None):
     if end <= start or end - start > timedelta(days=31):
         raise HTTPException(400, "range must be 0-31 days")
     s = start if start.tzinfo else start.replace(tzinfo=TZ)
     e = end if end.tzinfo else end.replace(tzinfo=TZ)
+    vis = auth.visibility(request, "raw", owner)
     with db.pool().connection() as conn:
-        return _json({"fixes": db.day_fixes(conn, s, e)})
+        return _json({"fixes": db.day_fixes(conn, s, e, **_vis_args(vis))})
 
 
 @app.get("/api/now")
-def api_now():
+def api_now(request: Request, owner: str | None = None):
+    vis = auth.visibility(request, "raw", owner)
     with db.pool().connection() as conn:
-        return _json({"at": datetime.now(timezone.utc), "devices": db.now_state(conn)})
+        return _json({"at": datetime.now(timezone.utc), "devices": db.now_state(conn, **_vis_args(vis))})
 
 
 @app.get("/api/counts")
-def api_counts(start: datetime, end: datetime):
+def api_counts(request: Request, start: datetime, end: datetime, owner: str | None = None):
+    vis = auth.visibility(request, "raw", owner)
     with db.pool().connection() as conn:
-        return _json(db.counts(conn, start, end))
+        return _json(db.counts(conn, start, end, **_vis_args(vis)))
 
 
 @app.get("/api/track")
-def api_track(d: date = Query(alias="date")):
-    """L1: one person track for a local day (sources merged, spikes and poor fixes left out; raw is in /api/day)."""
+def api_track(request: Request, d: date = Query(alias="date"), owner: str | None = None):
+    """L1: one person track for a local day (sources merged, spikes and poor fixes left out; raw is in /api/day).
+    `owner` filters whose fixes the track is worked out from; without an account nothing is filtered."""
     t0, t1 = _local_day(d)
+    vis = auth.visibility(request, "raw", owner)
     with db.pool().connection() as conn:
-        kept, dropped = layers.track(conn, t0, t1)
+        kept, dropped = layers.track(conn, t0, t1, **_vis_args(vis))
     pts = [{"ts": datetime.fromtimestamp(f["t"], timezone.utc), "lat": f["lat"], "lon": f["lon"], "acc": f["acc"],
             "speed": f["speed"], "device": f["device"], "source": f["source"]} for f in kept]
     return _json({"date": d.isoformat(), "ver": layers.L1_VER, "dropped": dropped, "points": pts})
@@ -272,21 +289,31 @@ def api_places():
 
 
 @app.get("/api/heat")
-def api_heat(start: date | None = None, end: date | None = None):
-    """Minutes seen per ~50 m cell over local days start..end (both optional = all time)."""
+def api_heat(request: Request, start: date | None = None, end: date | None = None, owner: str | None = None):
+    """Minutes seen per ~50 m cell over local days start..end (both optional = all time). `owner` limits the fixes
+    to people whose raw fixes you may see."""
     if start and end and end < start:
         raise HTTPException(400, "end before start")
+    vis = auth.visibility(request, "raw", owner)
     with db.pool().connection() as conn:
         if start is None and end is None:
-            return _json(cache.get(conn, ("heat",), lambda c: explore.heat(c, None, None)))
-        return _json(explore.heat(conn, start, end))
+            if vis is None:
+                return _json(cache.get(conn, ("heat",), lambda c: explore.heat(c, None, None)))
+            key = ("heat", tuple(vis["owners"]), bool(vis["include_unowned"]))
+            return _json(cache.get(conn, key, lambda c: explore.heat(c, None, None, **_vis_args(vis))))
+        return _json(explore.heat(conn, start, end, **_vis_args(vis)))
 
 
 @app.get("/api/heat/explored")
-def api_explored():
-    """Fog of war: every ~50 m cell ever visited (fixes + drawn route lines), all time."""
+def api_explored(request: Request, owner: str | None = None):
+    """Fog of war: every ~50 m cell ever visited (fixes + drawn route lines), all time. `owner` limits the fix part;
+    the drawn route lines are derived data and still cover the whole install (see the household note in docs/api.md)."""
+    vis = auth.visibility(request, "raw", owner)
     with db.pool().connection() as conn:
-        return _json(cache.get(conn, ("explored",), explore.explored))
+        if vis is None:
+            return _json(cache.get(conn, ("explored",), explore.explored))
+        key = ("explored", tuple(vis["owners"]), bool(vis["include_unowned"]))
+        return _json(cache.get(conn, key, lambda c: explore.explored(c, **_vis_args(vis))))
 
 
 @app.get("/api/tiles/{z}/{x}/{y}.pbf")

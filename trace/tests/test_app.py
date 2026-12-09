@@ -61,6 +61,7 @@ def client(tmp_path, monkeypatch):
     import importlib
     from trace import app as appmod, auth, db, imports
     db._pool, db.DSN, auth._secret = None, DSN, None
+    auth._invalidate()                                                        # the account-count cache is per test
     imports.UPLOAD_DIR = str(tmp_path / "uploads")
     monkeypatch.setenv("TRACE_AUTH", "")
     monkeypatch.setenv("TRACE_PASSWORD", "correct horse")
@@ -80,7 +81,8 @@ def test_sign_in_guards_every_data_call(client, monkeypatch):
     assert client.get("/api/day?date=2026-01-05").status_code == 401
     assert client.get("/api/config").status_code == 401
     assert client.get("/healthz").json() == {"ok": True}
-    assert client.get("/api/auth/status").json() == {"mode": "password", "signed_in": False}
+    assert client.get("/api/auth/status").json() == {"mode": "password", "signed_in": False, "needs_setup": True,
+                                                     "legacy": False, "account": None, "family": None}
     assert login(client, "wrong").status_code == 401
     assert client.post("/api/auth/login", content=json.dumps({"password": "correct horse"}),
                        headers={"Content-Type": "application/json"}).status_code == 403     # no X-Trace header

@@ -359,3 +359,110 @@ END $$;
 -- heap; this index answers them alone.
 CREATE INDEX IF NOT EXISTS fix_ts_cov ON fix(ts) INCLUDE (lat, lon, acc, id);
 CREATE INDEX IF NOT EXISTS layer_seg_live_t1 ON layer_seg(t1) WHERE superseded_at IS NULL;
+
+-- People (accounts.py). One row per person; the password is an scrypt hash with its own salt, never clear text.
+-- owner = everything, member = own history and may write, viewer = read only. One owner per install, as the
+-- partial unique index enforces; deleting an account takes its sessions and membership with it.
+CREATE TABLE IF NOT EXISTS account(
+  id          bigserial PRIMARY KEY,
+  email       text UNIQUE NOT NULL,         -- stored lower-cased
+  name        text,
+  pw_hash     text NOT NULL,                -- scrypt$n$r$p$salt$hash
+  role        text NOT NULL DEFAULT 'member' CHECK (role IN ('owner','member','viewer')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  last_login  timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS account_single_owner ON account(role) WHERE role = 'owner';
+
+-- Sign-in sessions. The cookie holds 32 random bytes; only their sha256 is stored, so a copy of this table cannot
+-- be replayed. Revoking sets revoked_at (the row stays for the device list's history).
+CREATE TABLE IF NOT EXISTS session(
+  id          bigserial PRIMARY KEY,
+  account_id  bigint NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  token_hash  text UNIQUE NOT NULL,         -- sha256 of the token in the browser cookie
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  seen_at     timestamptz,                  -- last request that used it (updated at most every 5 minutes)
+  expires_at  timestamptz NOT NULL,
+  revoked_at  timestamptz,
+  user_agent  text,
+  ip          text
+);
+CREATE INDEX IF NOT EXISTS session_account ON session(account_id, created_at DESC);
+
+-- The household: one family per install, made by the owner. Membership says what the household may see of that
+-- person (`sharing`: everything | stays_trips (stays and trips only, no raw fixes) | nothing), optionally until a
+-- time. An account is in at most one family.
+CREATE TABLE IF NOT EXISTS family(
+  id          bigserial PRIMARY KEY,
+  name        text NOT NULL DEFAULT 'Household',
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS family_member(
+  family_id   bigint NOT NULL REFERENCES family(id) ON DELETE CASCADE,
+  account_id  bigint NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  sharing     text NOT NULL DEFAULT 'nothing' CHECK (sharing IN ('everything','stays_trips','nothing')),
+  share_until timestamptz,                 -- when the sharing preference lapses (NULL = until changed)
+  joined_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (family_id, account_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS family_member_one ON family_member(account_id);
+
+-- Invite codes: single use, they expire (used_at is set when somebody joins). Only a member or a viewer can be
+-- invited; `created_by` states who made it, `used_by` who took it.
+CREATE TABLE IF NOT EXISTS invite(
+  code        text PRIMARY KEY,
+  family_id   bigint NOT NULL REFERENCES family(id) ON DELETE CASCADE,
+  created_by  bigint NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  role        text NOT NULL DEFAULT 'member' CHECK (role IN ('member','viewer')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  expires_at  timestamptz NOT NULL,
+  used_at     timestamptz,
+  used_by     bigint REFERENCES account(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS invite_family ON invite(family_id, created_at DESC);
+
+
+-- Whose history each fix and device is (accounts, household sharing). NULL = not attributed yet: an install from
+-- before accounts has no owner until the first owner account claims it (the one-time backfill below, and
+-- accounts.claim_unowned at setup). Deleting an account leaves its history in place, unattributed.
+ALTER TABLE fix ADD COLUMN IF NOT EXISTS owner_id bigint REFERENCES account(id) ON DELETE SET NULL;
+ALTER TABLE device ADD COLUMN IF NOT EXISTS owner_id bigint REFERENCES account(id) ON DELETE SET NULL;
+ALTER TABLE upload_key ADD COLUMN IF NOT EXISTS owner_id bigint REFERENCES account(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS fix_owner_ts ON fix(owner_id, ts);
+CREATE INDEX IF NOT EXISTS device_owner ON device(owner_id);
+
+-- The one UPDATE raw fixes accept: changing their owner (filling it in when an owner account claims an older
+-- install, clearing it when that account is deleted), with every recorded column staying identical. DELETE and
+-- TRUNCATE are still refused. `geom` is a stored generated column: a BEFORE trigger sees it as NULL on NEW (it is
+-- computed after the trigger) and set on OLD, so it is left out of the row comparison.
+CREATE OR REPLACE FUNCTION trace_owner_once() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.owner_id IS DISTINCT FROM OLD.owner_id
+     AND (to_jsonb(NEW) - 'owner_id' - 'geom') = (to_jsonb(OLD) - 'owner_id' - 'geom') THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'trace: % on % refused: raw data is append-only', TG_OP, TG_TABLE_NAME;
+END $$;
+
+DROP TRIGGER IF EXISTS fix_append_only ON fix;
+CREATE TRIGGER fix_append_only BEFORE UPDATE ON fix FOR EACH ROW EXECUTE FUNCTION trace_owner_once();
+DROP TRIGGER IF EXISTS fix_no_delete ON fix;
+CREATE TRIGGER fix_no_delete BEFORE DELETE ON fix FOR EACH ROW EXECUTE FUNCTION trace_refuse();
+
+-- One-time claim of history that predates accounts: with exactly one owner, every unattributed fix, device and upload
+-- key becomes theirs. The marker means a later schema change never claims a newly NULL row by surprise.
+DO $$
+DECLARE o bigint;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM job_state WHERE k = 'owner_claim_done') THEN
+    SELECT id INTO o FROM account WHERE role = 'owner';
+    IF o IS NOT NULL THEN
+      UPDATE fix SET owner_id = o WHERE owner_id IS NULL;
+      UPDATE device SET owner_id = o WHERE owner_id IS NULL;
+      UPDATE upload_key SET owner_id = o WHERE owner_id IS NULL;
+      INSERT INTO job_state(k, v) VALUES ('owner_claim_done', to_jsonb(true));
+    END IF;
+  END IF;
+END $$;

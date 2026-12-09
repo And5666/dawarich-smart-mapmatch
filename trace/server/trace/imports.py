@@ -64,7 +64,9 @@ def _store(sha: str, data: bytes) -> str:
     return path
 
 
-def handle(filename: str, data: bytes) -> dict:
+def handle(filename: str, data: bytes, owner_id: int | None = None) -> dict:
+    """Parse and store one uploaded file. `owner_id` is the signed-in account's (None on a legacy password-only
+    install, before accounts exist)."""
     filename = clean_name(filename)
     if len(data) > MAX_BYTES:
         raise Refused(413, "file too large (max 50 MB)")
@@ -106,7 +108,7 @@ def handle(filename: str, data: bytes) -> dict:
                 "device_slug": "import", "device_kind": "import", "stream": stream, "ts": p["ts"], "lat": p["lat"],
                 "lon": p["lon"], "acc": p["acc"], "alt": p["alt"], "vacc": None, "speed": p["speed"],
                 "course": p["course"], "battery": None, "battery_state": None, "source": "upload", "origin_ref": None,
-                "extra": {"upload": uid, "file": filename}} for p in good[i:i + CHUNK]])
+                "owner_id": owner_id, "extra": {"upload": uid, "file": filename}} for p in good[i:i + CHUNK]])
         first, last = min(p["ts"] for p in good), max(p["ts"] for p in good)
         conn.execute("INSERT INTO upload(id, filename, kind, sha256, bytes, fixes, new, status, first_ts, last_ts) "
                      "VALUES (%s,%s,%s,%s,%s,%s,%s,'ok',%s,%s)", (uid, filename, kind, sha, len(data), len(good), new, first, last))

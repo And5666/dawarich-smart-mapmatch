@@ -73,9 +73,11 @@ def pending() -> list[dict]:
     return rows
 
 
-def decide(rid: str, decision: str, slug: str | None = None) -> dict:
-    """Approve or deny a pair request. Approving binds the app's token to device `slug` (made if new); a newer
-    install approved onto the same device replaces the older token, which then gets 401 (it is told 'replaced')."""
+def decide(rid: str, decision: str, slug: str | None = None, owner_id: int | None = None) -> dict:
+    """Approve or deny a pair request. Approving binds the app's token to device `slug` (made if new) and, when the
+    approver has an account, to that person (`owner_id`); a newer install approved onto the same device replaces the
+    older token, which then gets 401 (it is told 'replaced'). A device that already belongs to somebody else is
+    refused: approving a phone must never move another member's history."""
     if decision not in ("approved", "denied"):
         raise HTTPException(400, "decision must be approved or denied")
     with db.pool().connection() as conn:
@@ -91,7 +93,10 @@ def decide(rid: str, decision: str, slug: str | None = None) -> dict:
             slug = (slug or slug_for(profile, model)).strip().lower()
             if not _SLUG.match(slug):
                 raise HTTPException(400, "device name: 1-40 of a-z 0-9 _ -")
-            dev_id = db.device_ids(conn, {slug: "phone"})[slug]
+            dev_id = db.device_ids(conn, {slug: "phone"}, owner_id=owner_id)[slug]
+            owner = conn.execute("SELECT owner_id FROM device WHERE id = %s", (dev_id,)).fetchone()[0]
+            if owner_id is not None and owner is not None and int(owner) != int(owner_id):
+                raise HTTPException(403, "that device belongs to another member of the household")
             conn.execute("UPDATE device SET token_hash = %s WHERE id = %s", (th, dev_id))   # newest install wins
         conn.execute("UPDATE pair_request SET decision = %s, decided_at = now(), device_id = %s WHERE id = %s",
                      (decision, dev_id, rid))
@@ -113,8 +118,8 @@ def _status(th: str) -> dict:
     return {"status": decision or "pending", "device": slug}
 
 
-def _device_for(conn, th: str) -> tuple[int, str]:
-    row = conn.execute("SELECT id, slug FROM device WHERE token_hash = %s", (th,)).fetchone()
+def _device_for(conn, th: str) -> tuple[int, str, int | None]:
+    row = conn.execute("SELECT id, slug, owner_id FROM device WHERE token_hash = %s", (th,)).fetchone()
     if row:
         return row
     pend = conn.execute("SELECT decision FROM pair_request WHERE token_hash = %s", (th,)).fetchone()
@@ -123,8 +128,9 @@ def _device_for(conn, th: str) -> tuple[int, str]:
     raise HTTPException(401, "unknown or revoked token")
 
 
-def app_fixes(slug: str, rows: list) -> tuple[list[dict], int]:
-    """App fix rows -> Trace fixes; returns (fixes, max seq seen). Bad rows are skipped but still acked."""
+def app_fixes(slug: str, rows: list, owner_id: int | None = None) -> tuple[list[dict], int]:
+    """App fix rows -> Trace fixes; returns (fixes, max seq seen). Bad rows are skipped but still acked. `owner_id`
+    is the person the device belongs to (None before accounts exist)."""
     out, top = [], -1
     for r in rows if isinstance(rows, list) else []:
         if not isinstance(r, dict):
@@ -138,7 +144,8 @@ def app_fixes(slug: str, rows: list) -> tuple[list[dict], int]:
             continue
         speed = _f(r.get("speed"))
         b = _f(r.get("battery"))
-        out.append({"device_slug": slug, "device_kind": "phone", "stream": "app", "ts": ts, "lat": lat, "lon": lon,
+        out.append({"device_slug": slug, "device_kind": "phone", "owner_id": owner_id, "stream": "app",
+                    "ts": ts, "lat": lat, "lon": lon,
                     "acc": _f(r.get("acc")), "alt": _f(r.get("alt")), "vacc": _f(r.get("vacc")),
                     "speed": speed if speed is None or speed >= 0 else None, "course": _f(r.get("course")),
                     "battery": b if b is None or 0 <= b <= 1 else None,
@@ -162,8 +169,8 @@ def _store_status(conn, dev_id: int, slug: str, st, keys: tuple) -> None:
 
 def _batch(th: str, body: dict) -> dict:
     with db.pool().connection() as conn:
-        dev_id, slug = _device_for(conn, th)
-        fixes, top = app_fixes(slug, body.get("fixes"))
+        dev_id, slug, owner_id = _device_for(conn, th)
+        fixes, top = app_fixes(slug, body.get("fixes"), owner_id)
         hbs = []
         for h in body.get("heartbeats") or []:
             if not isinstance(h, dict):

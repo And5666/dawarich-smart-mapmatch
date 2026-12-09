@@ -12,7 +12,7 @@ import math
 import statistics
 from datetime import date
 
-from . import layers
+from . import db, layers
 
 CELL = 0.0005
 
@@ -48,8 +48,10 @@ def places(conn) -> list[dict]:
     return group_places(rows)
 
 
-def heat(conn, d0: date | None, d1: date | None) -> dict:
-    """{cells: [[lat, lon, minutes]], cell_deg, max} for local days d0..d1 (None = all time)."""
+def heat(conn, d0: date | None, d1: date | None, owners: list[int] | None = None,
+         include_unowned: bool = False) -> dict:
+    """{cells: [[lat, lon, minutes]], cell_deg, max} for local days d0..d1 (None = all time). `owners` limits the
+    fixes to the people whose history the viewer may see; None = no filter (legacy install with no accounts)."""
     q = ["SELECT lat_c, lon_c, count(*) FROM (SELECT DISTINCT round(lat / %s)::int AS lat_c, "
          "round(lon * cos(radians(lat)) / %s)::int AS lon_c, date_trunc('minute', ts) FROM fix WHERE (acc IS NULL OR acc <= %s) AND id NOT IN (SELECT fix_id FROM excluded_fix)"]
     args: list = [CELL, CELL, layers.ACC_MAX]
@@ -57,6 +59,10 @@ def heat(conn, d0: date | None, d1: date | None) -> dict:
         q.append("AND ts >= %s"); args.append(layers.local_day(d0)[0])
     if d1 is not None:
         q.append("AND ts < %s"); args.append(layers.local_day(d1)[1])
+    clause, oargs = db.owner_filter("fix", owners, include_unowned)
+    if clause:
+        q.append(clause)
+        args += oargs
     q.append(") m GROUP BY 1, 2")
     cells = []
     for la, lo, n in conn.execute(" ".join(q), args):
@@ -66,12 +72,12 @@ def heat(conn, d0: date | None, d1: date | None) -> dict:
     return {"cell_deg": CELL, "max": max((c[2] for c in cells), default=0), "cells": cells}
 
 
-def explored(conn) -> dict:
+def explored(conn, owners: list[int] | None = None, include_unowned: bool = False) -> dict:
     """Fog of war: every ~50 m cell ever visited, all time: where fixes were, plus along every drawn route line
     (matched or filled; not flights, not stretches the engine left undrawn), so a ride with sparse fixes clears a
     continuous path. {cells: [[lat, lon, 1]], cell_deg}"""
     seen = set()
-    for la, lo, _ in heat(conn, None, None)["cells"]:
+    for la, lo, _ in heat(conn, None, None, owners=owners, include_unowned=include_unowned)["cells"]:
         seen.add((round(la / CELL), round(lo * math.cos(math.radians(la)) / CELL)))
     q = ("SELECT DISTINCT round(ST_Y(p) / %s)::int, round(ST_X(p) * cos(radians(ST_Y(p))) / %s)::int FROM ("
          "SELECT (ST_DumpPoints(ST_Transform(ST_Segmentize(r.geom, 60), 4326))).geom AS p FROM route_line r "

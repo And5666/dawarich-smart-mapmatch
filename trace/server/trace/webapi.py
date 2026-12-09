@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import cache, db, edits, explore, exports, geo, imports, insights as ins, kinds, layers, places, trips
+from . import auth, cache, db, edits, explore, exports, geo, imports, insights as ins, kinds, layers, places, trips
 from .events import event
 from .guard import json_body, upload_guard, write_guard
 from .parse import _ts
@@ -20,6 +20,11 @@ router = APIRouter(prefix="/api")
 
 def _json(o, status: int = 200) -> Response:
     return Response(db.dumps(o), status_code=status, media_type="application/json")
+
+
+def _vis_args(vis: dict | None) -> dict:
+    """Keyword arguments for a read helper from auth.visibility(); empty when nothing is filtered (legacy install)."""
+    return {} if vis is None else {"owners": vis["owners"], "include_unowned": vis["include_unowned"]}
 
 
 def _when(v: str | None, end: bool) -> datetime | None:
@@ -100,16 +105,18 @@ async def api_visits(start: str, end: str, place_id: str | None = None):
 
 
 @router.get("/points")
-async def api_points(start: str | None = None, end: str | None = None, device: str | None = None,
+async def api_points(request: Request, start: str | None = None, end: str | None = None, device: str | None = None,
                      source: str | None = None, limit: int = Query(default=100, ge=1, le=1000), offset: int = Query(default=0, ge=0),
-                     order: str = Query(default="desc", pattern="^(asc|desc)$")):
+                     order: str = Query(default="desc", pattern="^(asc|desc)$"), owner: str | None = None):
     t0, t1 = _when(start, False), _when(end, True)
-    return _json(await _run(lambda c: edits.points(c, t0, t1, device, source, limit, offset, order)))
+    vis = await run_in_threadpool(auth.visibility, request, "raw", owner)
+    return _json(await _run(lambda c: edits.points(c, t0, t1, device, source, limit, offset, order, **_vis_args(vis))))
 
 
 @router.get("/devices")
-async def api_devices():
-    return _json({"devices": await _run(edits.devices)})
+async def api_devices(request: Request, owner: str | None = None):
+    vis = await run_in_threadpool(auth.visibility, request, "raw", owner)
+    return _json({"devices": await _run(lambda c: edits.devices(c, **_vis_args(vis)))})
 
 
 @router.get("/notes")
@@ -129,14 +136,16 @@ async def api_settings():
 
 
 @router.get("/export")
-async def api_export(start: date, end: date, format: str = Query(pattern="^(gpx|geojson|csv)$"),
+async def api_export(request: Request, start: date, end: date, format: str = Query(pattern="^(gpx|geojson|csv)$"),
                      layer: str = Query(default="track", pattern="^(raw|track)$"), device: str | None = None,
-                     source: str | None = None):
+                     source: str | None = None, owner: str | None = None):
     if end < start or (end - start).days > exports.MAX_DAYS:
         raise HTTPException(400, "start..end must be 0-%d days" % exports.MAX_DAYS)
+    vis = await run_in_threadpool(auth.visibility, request, "raw", owner)
     name = "trace-%s-%s-%s.%s" % (start, end, layer, format)
     event("export", format=format, layer=layer, start=str(start), end=str(end))
-    return StreamingResponse(exports.stream(start, end, format, layer, device, source), media_type=exports.TYPES[format],
+    return StreamingResponse(exports.stream(start, end, format, layer, device, source, **_vis_args(vis)),
+                             media_type=exports.TYPES[format],
                              headers={"Content-Disposition": 'attachment; filename="%s"' % name, "Cache-Control": "no-store"})
 
 
@@ -230,9 +239,10 @@ async def post_import(request: Request):
         buf += chunk
         if len(buf) > limit:
             raise HTTPException(413, "file too large (max 50 MB)")
+    acct = getattr(request.state, "account", None)
     try:
         name, data = imports.split_multipart(request.headers.get("content-type", ""), bytes(buf))
-        r = await run_in_threadpool(imports.handle, name, data)
+        r = await run_in_threadpool(imports.handle, name, data, acct["id"] if acct else None)
     except imports.Refused as e:
         return JSONResponse({"error": e.msg, **{k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in e.extra.items()}},
                             status_code=e.status)
@@ -252,15 +262,23 @@ async def post_pair(rid: str, request: Request):
     """{decision: approved|denied, device?: name}: approve or deny a phone's pair request."""
     from . import appapi
     b = await json_body(request)
-    return _json(await run_in_threadpool(appapi.decide, rid, str(b.get("decision") or ""), b.get("device")))
+    acct = getattr(request.state, "account", None)
+    return _json(await run_in_threadpool(appapi.decide, rid, str(b.get("decision") or ""), b.get("device"),
+                                         acct["id"] if acct else None))
 
 
 @router.get("/devices/keys")
-async def api_keys():
-    """Upload keys for Overland / OwnTracks / Dawarich-style clients (never the keys themselves)."""
+async def api_keys(request: Request):
+    """Your upload keys for Overland / OwnTracks / Dawarich-style clients (never the keys themselves). A legacy
+    password-only install has no account, so it keeps listing every key as before."""
+    acct = getattr(request.state, "account", None)
+
     def go(c):
-        cur = c.execute("SELECT left(key_hash, 8) AS id, label, device, created_at, last_used, revoked_at FROM upload_key "
-                        "ORDER BY created_at DESC")
+        where, args = "", ()
+        if acct:
+            where, args = " WHERE owner_id = %s", (acct["id"],)
+        cur = c.execute("SELECT left(key_hash, 8) AS id, label, device, created_at, last_used, revoked_at FROM upload_key"
+                        + where + " ORDER BY created_at DESC", args)
         names = [x.name for x in cur.description]
         return [dict(zip(names, r)) for r in cur.fetchall()]
     return _json({"keys": await _run(go)})
@@ -268,11 +286,14 @@ async def api_keys():
 
 @router.post("/devices/keys", dependencies=[Depends(write_guard)])
 async def post_key(request: Request):
-    """{label, device}: a new upload key. The key is in this answer only; the server keeps its sha256."""
+    """{label, device}: a new upload key, owned by the signed-in account. The key is in this answer only; the server
+    keeps its sha256. A device that already belongs to another member is refused (history never moves by uploading)."""
     import hashlib
     import re
     import secrets
     b = await json_body(request)
+    acct = getattr(request.state, "account", None)
+    owner_id = acct["id"] if acct else None
     label = str(b.get("label") or "").strip()[:60] or "logger"
     device = str(b.get("device") or "").strip().lower()
     if not re.match(r"^[a-z0-9][a-z0-9_-]{0,39}$", device):
@@ -280,9 +301,12 @@ async def post_key(request: Request):
     key = secrets.token_urlsafe(24)
 
     def go(c):
-        db.device_ids(c, {device: "phone"})
-        c.execute("INSERT INTO upload_key(key_hash, label, device) VALUES (%s, %s, %s)",
-                  (hashlib.sha256(key.encode()).hexdigest(), label, device))
+        existing = db.device_owner(c, device)
+        if owner_id is not None and existing is not None and int(existing) != int(owner_id):
+            raise HTTPException(403, "that device belongs to another member of the household")
+        db.device_ids(c, {device: "phone"}, owner_id=owner_id)
+        c.execute("INSERT INTO upload_key(key_hash, label, device, owner_id) VALUES (%s, %s, %s, %s)",
+                  (hashlib.sha256(key.encode()).hexdigest(), label, device, owner_id))
         c.commit()
     await _run(go)
     event("key", step="created", label=label, device=device)
@@ -290,10 +314,15 @@ async def post_key(request: Request):
 
 
 @router.post("/devices/keys/{kid}/revoke", dependencies=[Depends(write_guard)])
-async def post_key_revoke(kid: str):
+async def post_key_revoke(kid: str, request: Request):
+    acct = getattr(request.state, "account", None)
+
     def go(c):
-        n = c.execute("UPDATE upload_key SET revoked_at = now() WHERE left(key_hash, 8) = %s AND revoked_at IS NULL",
-                      (kid,)).rowcount
+        sql = "UPDATE upload_key SET revoked_at = now() WHERE left(key_hash, 8) = %s AND revoked_at IS NULL"
+        args = [kid]
+        if acct:
+            sql += " AND owner_id = %s"; args.append(acct["id"])
+        n = c.execute(sql, args).rowcount
         c.commit()
         if not n:
             raise Missing("no such key")
@@ -313,3 +342,76 @@ async def post_unpair(slug: str):
     await _run(go)
     event("pair", step="unpaired", device=slug)
     return _json({"device": slug, "paired": False})
+
+
+# ------------------------------------------------------- Settings page (jobs, matching, integrations, data, about)
+# Appended for the Settings rebuild. Nothing above this line changed: these are new reads and actions only.
+from . import integrations as integrations_mod  # noqa: E402  (appended, kept next to its routes)
+from . import jobs as jobs_mod  # noqa: E402
+
+jobs_mod.install()      # the stored matching defaults apply to every L3 run, including the background pass
+
+
+@router.get("/jobs")
+async def api_jobs():
+    """Background pass state, running jobs and the last few finished ones (Settings > Jobs)."""
+    return _json(await _run(lambda c: jobs_mod.state(c)))
+
+
+@router.post("/jobs/{action}", dependencies=[Depends(write_guard)])
+async def api_job_start(action: str):
+    """Start a long action in a thread: process | layers | rematch | tiles. Answers the job to poll."""
+    try:
+        job = await run_in_threadpool(jobs_mod.start, action)
+    except KeyError:
+        raise HTTPException(404, "no such job")
+    return _json({"job": job}, 202)
+
+
+@router.get("/jobs/{jid}")
+async def api_job(jid: str):
+    """One job: state, what it has written so far, and its summary when it finishes."""
+    job = await _run(lambda c: jobs_mod.get(jid, c))
+    if job is None:
+        raise HTTPException(404, "no such job")
+    return _json({"job": job})
+
+
+@router.get("/matching")
+async def api_matching():
+    """The engine, the stored matching defaults, journey counts and what the background pass last did."""
+    return _json(await _run(jobs_mod.matching_state))
+
+
+@router.post("/matching", dependencies=[Depends(write_guard)])
+async def api_matching_set(request: Request):
+    """{setting: value}: change the matching defaults (match_* keys). Applies to the next run."""
+    b = await json_body(request)
+    try:
+        return _json(await _run(lambda c: jobs_mod.set_match_settings(c, b)))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.get("/integrations")
+async def api_integrations():
+    """Where Valhalla, Photon and the basemap are configured (from the environment: read-only) and the last check."""
+    return _json(integrations_mod.state())
+
+
+@router.post("/integrations/check", dependencies=[Depends(write_guard)])
+async def api_integrations_check():
+    """Ask every configured service now: reachable, how long it took, what it answered."""
+    return _json(await run_in_threadpool(integrations_mod.check, True))
+
+
+@router.get("/data/summary")
+async def api_data_summary():
+    """What is in this install: fixes, devices, layers, imports, notes and the database size (Settings > Data)."""
+    return _json(await _run(jobs_mod.data_summary))
+
+
+@router.get("/about")
+async def api_about():
+    """Version facts: the deployment's TRACE_VERSION (or none), the engine and the layer versions."""
+    return _json(await run_in_threadpool(jobs_mod.about))

@@ -1,5 +1,5 @@
 # Trace: your own location history. Start with:  cp env.example .env  (edit it)  then  docker compose up -d
-# Then open http://localhost:8095 and sign in with TRACE_PASSWORD.
+# Then open http://localhost:8095 and create the owner account on first run.
 services:
   db:
     image: docker.io/postgis/postgis:17-3.5-alpine

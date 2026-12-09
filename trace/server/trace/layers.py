@@ -608,13 +608,20 @@ def segments(pts: list[dict], beats: list[float] = (), c=C, acts=(), known=()) -
 
 # ---------------------------------------------------------------- DB ----
 
-def load(conn, t0: datetime | None, t1: datetime | None = None) -> list[dict]:
+def load(conn, t0: datetime | None, t1: datetime | None = None,
+         owners: list[int] | None = None, include_unowned: bool = False) -> list[dict]:
     q = ["SELECT f.id, extract(epoch FROM f.ts)::float8, f.lat, f.lon, f.acc, f.speed, d.slug, d.kind, f.stream, f.source, "
          "f.extra->'app'->>'provider', f.course "
          "FROM fix f JOIN device d ON d.id = f.device_id WHERE true "
          # fixes you excluded in the app (point_flag, latest row wins) stay in raw but never reach L1
          "AND NOT EXISTS (SELECT 1 FROM excluded_fix x WHERE x.fix_id = f.id)"]
     args: list = []
+    if owners is not None:
+        if include_unowned:
+            q.append("AND (f.owner_id = ANY(%s) OR f.owner_id IS NULL)")
+        else:
+            q.append("AND f.owner_id = ANY(%s)")
+        args.append(list(owners))
     if t0 is not None:
         q.append("AND f.ts >= %s"); args.append(t0)
     if t1 is not None:
@@ -645,9 +652,11 @@ def activities(conn, t0: datetime | None) -> list[tuple]:
         return []
 
 
-def track(conn, t0: datetime, t1: datetime) -> tuple[list[dict], dict[str, int]]:
-    """L1 for [t0, t1), worked out with PAD of context on both sides."""
-    kept, out = l1(load(conn, t0 - PAD, t1 + PAD))
+def track(conn, t0: datetime, t1: datetime, owners: list[int] | None = None,
+          include_unowned: bool = False) -> tuple[list[dict], dict[str, int]]:
+    """L1 for [t0, t1), worked out with PAD of context on both sides. `owners` filters the input fixes (whose history
+    the L1 track is); None keeps the whole history (a legacy install with no accounts)."""
+    kept, out = l1(load(conn, t0 - PAD, t1 + PAD, owners=owners, include_unowned=include_unowned))
     a, b = t0.timestamp(), t1.timestamp()
     return [f for f in kept if a <= f["t"] < b], out
 
