@@ -182,21 +182,21 @@ CREATE TABLE IF NOT EXISTS match_edit(
   t0         timestamptz NOT NULL,
   t1         timestamptz NOT NULL,
   kind       text NOT NULL CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength','snap','revoke',
-                                           'split','fix_flag','checked','lock','recalc','revert_gps','drawn')),
+                                           'split','fix_flag','checked','lock','recalc','revert_gps','drawn','fix_move')),
   value      jsonb,
   source     text NOT NULL,                 -- 'portal:<trip id>' | 'ui' | ...
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Map matcher: more edit kinds. A CHECK can't be extended in place, so swap it once (only when 'drawn' is missing:
--- migrate() runs on every start and must not take the lock otherwise).
+-- Map matcher: more edit kinds. A CHECK can't be extended in place, so swap it once, when the newest kind it allows is
+-- missing (migrate() runs on every start, so the guard is the constraint's own text: no lock when it already agrees).
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'match_edit'::regclass AND contype = 'c'
-                 AND pg_get_constraintdef(oid) LIKE '%drawn%') THEN
+                 AND pg_get_constraintdef(oid) LIKE '%fix_move%') THEN
     ALTER TABLE match_edit DROP CONSTRAINT IF EXISTS match_edit_kind_check;
     ALTER TABLE match_edit ADD CONSTRAINT match_edit_kind_check CHECK (kind IN ('mode','keep_gap','force_gap','route_gap','strength',
-      'snap','revoke','split','fix_flag','checked','lock','recalc','revert_gps','drawn'));
+      'snap','revoke','split','fix_flag','checked','lock','recalc','revert_gps','drawn','fix_move'));
   END IF;
 END $$;
 
