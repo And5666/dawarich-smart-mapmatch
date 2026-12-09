@@ -1,5 +1,18 @@
 # Changes
 
+## 2.13.4
+
+Stop links follow the trip's own roads. A trip's line was joined to the dot of the stay either side by a walking
+route whatever the trip was (2.13.3). On a drive that could be a footpath between two roads: at Beckingham Road to
+Southway, Guildford, 2026-12-07, a 350 m stop link went along an informal `highway=footway` crossing that a car
+cannot use, so the line cut through what is not a walkway on the ground.
+
+- **`api._to_stops`.** A drive's stop link is now joined by an auto route and a ride's by a bicycle one, at any
+  distance, with a road detour's ratio (3x the straight distance + 100 m). Only a walk uses the footpaths. This is
+  engine 2.13.0's rule ("a car is never routed on footpaths") applied to the stop links, which had gone around it
+  since 2.13.3. The straight step remains when no road route fits. The join is still `kind: "join"`, `link: "stop"`.
+- Tests: 2 new (a long drive stop link is routed on the road; a short one is still on foot).
+
 ## 2.13.3
 
 Walks drawn where the GPS says they went, lines that reach the places they start and end at, and open ground crossed

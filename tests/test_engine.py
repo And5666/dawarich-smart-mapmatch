@@ -1847,3 +1847,43 @@ def test_open_ground_is_only_for_short_hops(monkeypatch):
     a, b = (LAT0, LON0), offset(LAT0, LON0, 0, 2000)
     loop = [a, offset(LAT0, LON0, -500, 0), offset(LAT0, LON0, -500, 2000), b]
     assert fill._open_step(a, b, [loop], fill._length([a, b])) is None
+
+
+def _route_profiles(monkeypatch, fake):
+    """Record the costing of every /route the engine asks for; the fake itself is profile-blind."""
+    profiles = []
+
+    def post(path, body, timeout=120.0):
+        if path == "/route":
+            profiles.append(body.get("costing"))
+        return fake(path, body, timeout)
+
+    monkeypatch.setattr(valhalla, "post", post)
+    return profiles
+
+
+def test_a_long_drive_stop_link_follows_the_road_not_a_footpath(fake_valhalla, monkeypatch):
+    """A car first seen 200 m from the stop is joined by a road route. The walking way there may be a footpath
+    between two roads that a car cannot use (seen from Beckingham Road to Southway, Guildford, 2026-12-07)."""
+    profiles = _route_profiles(monkeypatch, fake_valhalla)
+    pts = track(DRIVE, start=offset(LAT0, LON0, 200, 0))
+    out = match_trip(pts, None, {"stops": {"start": (LAT0, LON0)}})
+    joins = [p for s in out["segments"] for p in s["pieces"] if p["kind"] == "join"]
+    assert joins, "the line is still joined to the stop"
+    assert profiles[-1] == "auto", "a drive stop link beyond the first steps is routed on the road: %s" % profiles
+
+
+def test_a_short_drive_stop_link_is_not_on_foot_either(fake_valhalla, monkeypatch):
+    """Engine 2.13.0's rule holds for the first steps too: a car is never given a pedestrian route."""
+    profiles = _route_profiles(monkeypatch, fake_valhalla)
+    pts = track(DRIVE, start=offset(LAT0, LON0, 40, 0))
+    match_trip(pts, None, {"stops": {"start": (LAT0, LON0)}})
+    assert profiles[-1] == "auto", profiles
+
+
+def test_a_walk_stop_link_is_on_foot(fake_valhalla, monkeypatch):
+    """A walk still leaves the stop on the paths, so a short link is routed as one."""
+    profiles = _route_profiles(monkeypatch, fake_valhalla)
+    pts = track(WALK, start=offset(LAT0, LON0, 40, 0))
+    match_trip(pts, None, {"stops": {"start": (LAT0, LON0)}})
+    assert profiles[-1] == "pedestrian", profiles

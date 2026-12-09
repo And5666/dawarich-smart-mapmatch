@@ -10,7 +10,7 @@ from .match import fit_score, match_segment
 from .modes import label, runs, summary_speed
 from .quality import between, deviations, path_km, percentile
 
-ENGINE_VERSION = "2.13.3"
+ENGINE_VERSION = "2.13.4"
 MODES = ("walk", "cycle", "drive", "train", "stay", "raw")
 MOVING = ("walk", "cycle", "drive", "train")
 NO_MAP_FRAC = 0.75   # share of sampled fixes with no map under them: the trip is abroad
@@ -450,6 +450,8 @@ STOP_LINK_MIN_M = 15.0     # the line already starts at the stop
 STOP_LINK_MAX_M = 400.0    # further than this, how the stop was left for the line to the line is not guessed
 STOP_LINK_RATIO = 2.0      # a way to the stop this many times the straight distance (+ STOP_LINK_SLACK_M) is no way:
 STOP_LINK_SLACK_M = 50.0   # (3x + 100 m drew a 16 m step as a 143 m loop round the block, seen on real data)
+STOP_LINK_VEH_RATIO = 3.0  # on the road a way this many times the straight distance (+ STOP_LINK_VEH_SLACK_M) is no way:
+STOP_LINK_VEH_SLACK_M = 100.0  # a one-way system or a roundabout is normal; a footpath between two roads is not
 
 
 REACH_WINDOW_S = 300       # only the first (last) 5 min of a trip are checked against its stop
@@ -461,11 +463,12 @@ REACH_RATIO = 4.0          # and the dry way is this many times the straight lin
 REACH_RATIO_SLACK_M = 100.0  # line crosses water: not round a block (a front door off the mapped paths is round a block)
 
 
-def _dry_walk(a: tuple[float, float], b: tuple[float, float]) -> list[tuple[float, float]] | None:
-    """The walking way from a to b on the map's paths, round water (as dry does), or None."""
+def _dry_way(a: tuple[float, float], b: tuple[float, float],
+             profile: str = "pedestrian") -> list[tuple[float, float]] | None:
+    """The way from a to b by `profile` on the map, round water (as dry does), or None."""
     avoid: list = []
     for _ in range(dry.TRIES):
-        r = valhalla.route([{"lat": a[0], "lon": a[1]}, {"lat": b[0], "lon": b[1]}], "pedestrian", avoid=avoid or None)
+        r = valhalla.route([{"lat": a[0], "lon": a[1]}, {"lat": b[0], "lon": b[1]}], profile, avoid=avoid or None)
         if not r or len(r["shape"]) < 2:
             return None
         cand = [a, *r["shape"], b]
@@ -477,6 +480,22 @@ def _dry_walk(a: tuple[float, float], b: tuple[float, float]) -> list[tuple[floa
             return None
         avoid += more
     return None
+
+
+def _dry_walk(a: tuple[float, float], b: tuple[float, float]) -> list[tuple[float, float]] | None:
+    """The walking way from a to b (the join's first steps, and the reachability check)."""
+    return _dry_way(a, b, "pedestrian")
+
+
+def _link_profile(mode: str) -> tuple[str, float, float]:
+    """How the line is joined to the stop. A car is never given a pedestrian route, however short the link: the
+    route to the stop follows the roads, or the straight step does when no road fits (engine 2.13.0's rule, which
+    the stop links had gone around; engine 2.13.4). A bike follows its own ways; only a walk uses the footpaths."""
+    if mode == "drive":
+        return "auto", STOP_LINK_VEH_RATIO, STOP_LINK_VEH_SLACK_M
+    if mode == "cycle":
+        return "bicycle", STOP_LINK_VEH_RATIO, STOP_LINK_VEH_SLACK_M
+    return "pedestrian", STOP_LINK_RATIO, STOP_LINK_SLACK_M
 
 
 def _length(line: list[Any]) -> float:
@@ -542,8 +561,9 @@ def _to_stops(segments: list[dict[str, Any]], stops: dict[str, Any] | None) -> N
     """Join the line to the places the trip starts and ends at (options["stops"] = {"start": [lat, lon],
     "end": [lat, lon]}, the dots of the stays either side). The line starts where the fixes start moving, often
     out of the door and down the street, so on the map it began 30-300 m from the dot and looked cut off (a walk
-    from a building began halfway down the next street). The join is a walking route on the map's paths,
-    or a straight step when nothing is in the way, drawn like any line; nothing when neither fits."""
+    from a building began halfway down the next street). The join is a way on the map: on the trip's own roads for
+    a car or a bike (engine 2.13.0: a car is never given a pedestrian route), on foot for a walk; or a straight
+    step when nothing is in the way, drawn like any line; nothing when neither fits."""
     if not stops:
         return
     drawn = [(s, p) for s in segments for p in s["pieces"]
@@ -566,14 +586,15 @@ def _to_stops(segments: list[dict[str, Any]], stops: dict[str, Any] | None) -> N
         # dot's own roof blocked every straight step, and the router's way out of it went round the block: on
         # real data 13 lines stopped 40-170 m short of their stop.)
         dot, to = (at[0], at[1]), (c[0], c[1])
+        profile, ratio, slack = _link_profile(seg["mode"])
         shape = None
-        way = _dry_walk(dot, to)                      # 1. a walking route from the dot itself
-        if way is not None and _length(way) <= STOP_LINK_RATIO * chord + STOP_LINK_SLACK_M:
+        way = _dry_way(dot, to, profile)              # 1. a way from the dot itself, on the trip's own profile
+        if way is not None and _length(way) <= ratio * chord + slack:
             shape = way
         door = _out_of(dot, to) if shape is None else None
-        if door is not None and door != dot:          # 2. out of its building, then a walking route
-            leg = _dry_walk(door, to)
-            if leg is not None and _length(leg) <= STOP_LINK_RATIO * haversine(door[0], door[1], to[0], to[1]) + STOP_LINK_SLACK_M:
+        if door is not None and door != dot:          # 2. out of its building, then a way on the same profile
+            leg = _dry_way(door, to, profile)
+            if leg is not None and _length(leg) <= ratio * haversine(door[0], door[1], to[0], to[1]) + slack:
                 shape = [dot, *leg]
         start = door if door is not None else dot     # no way out before the fix: the fix is still under its roof
         if shape is None and not ground.blocked(start[0], start[1], to[0], to[1]) and \
