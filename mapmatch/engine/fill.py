@@ -156,8 +156,9 @@ def _any_route(a: dict[str, Any], b: dict[str, Any], mode: str, chord: float,
                tried: set[Any]) -> tuple[str, list[tuple[float, float]]] | None:
     """(mode, shape) of a believable way from a to b in the time it took: a
     train when both ends are at stations and rails join them, else on foot, by
-    bike or by car, whichever the pace allows, slowest first. None when
-    nothing fits: the two fixes are then left unconnected."""
+    bike or by car, whichever the pace allows, slowest first. A car is never
+    given a walk or cycle way (engine 2.13.0's rule). None when nothing fits:
+    the two fixes are then left unconnected."""
     dt = b["timestamp"] - a["timestamp"]
     if dt <= 0:
         return None
@@ -168,7 +169,8 @@ def _any_route(a: dict[str, Any], b: dict[str, Any], mode: str, chord: float,
             length = _length(shape)
             if length <= 1.6 * chord + 500.0 and length / dt * 3.6 <= VMAX_KMH["train"] * 1.1:
                 return "train", shape
-    for m in ("walk", "cycle", "drive"):
+    order = ("drive",) if mode == "drive" else ("walk", "cycle", "drive")
+    for m in order:
         if PROFILE[m] in tried or kmh > VMAX_KMH[m] or (m == "walk" and kmh > LONG_WALK_KMH):
             continue
         r = valhalla.route([a, b], PROFILE[m])

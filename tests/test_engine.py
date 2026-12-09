@@ -1887,3 +1887,21 @@ def test_a_walk_stop_link_is_on_foot(fake_valhalla, monkeypatch):
     pts = track(WALK, start=offset(LAT0, LON0, 40, 0))
     match_trip(pts, None, {"stops": {"start": (LAT0, LON0)}})
     assert profiles[-1] == "pedestrian", profiles
+
+
+def test_a_drive_gap_is_routed_as_a_car_only(fake_valhalla, monkeypatch):
+    """A slow drive gap must not borrow the cycle or walking way: it asks for auto or is left unconnected (2.13.6)."""
+    profiles = []
+
+    def post(path, body, timeout=120.0):
+        if path == "/route":
+            profiles.append(body.get("costing"))
+        return fake_valhalla(path, body, timeout)
+
+    monkeypatch.setattr(valhalla, "post", post)
+    from mapmatch.engine import fill
+    a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
+    b = {"lat": LAT0, "lon": LON0 + 0.001, "timestamp": T0 + 50}   # 70 m in 50 s: walking pace
+    got = fill._any_route(a, b, "drive", 70.0, set())
+    assert got and got[0] == "drive"
+    assert set(profiles) == {"auto"}, profiles

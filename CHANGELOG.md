@@ -1,4 +1,13 @@
-# Changes
+## 2.13.6
+
+A drive gap is never filled by a walk or cycle way. Engine 2.13.0 stopped a drive being matched on footpaths, but
+the gap filler still tried walk, cycle and drive slowest first, so a drive gap at a walking or cycling pace could be
+routed down a footway or cycleway and drawn as a drive (seen from Southway to Beckingham Road, Guildford,
+2026-09-22).
+
+- **`fill._any_route`.** A drive gap is routed by the car profile only. When the car way does not fit, the gap is
+  left unconnected instead of borrowing a footway or cycleway. Walk and ride gaps keep the old fallbacks.
+- Tests: 1 new (a slow drive gap asks only for `auto`).
 
 ## 2.13.4
 
