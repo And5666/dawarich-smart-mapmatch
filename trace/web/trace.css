@@ -138,7 +138,9 @@ svg.w-3,svg.w-4{flex:none}
 /* ---- the map's period control: one paper bar (previous · date · next), and the panel behind it holding the
    calendar, the presets, the All time switch and the colour key. Nothing else floats on the map's top-left. ---- */
 .map-period{left:74px;gap:0;max-width:min(560px,calc(100% - 236px));background:var(--surface-1);border:1px solid var(--line-strong);
-  border-radius:var(--r-btn);box-shadow:var(--shadow-1);overflow:hidden}
+  border-radius:var(--r-btn);box-shadow:var(--shadow-1);overflow:visible}   /* never clip: the calendar hangs out of the bar */
+.map-period > :first-child{border-top-left-radius:calc(var(--r-btn) - 1px);border-bottom-left-radius:calc(var(--r-btn) - 1px)}
+.map-period > :last-child{border-top-right-radius:calc(var(--r-btn) - 1px);border-bottom-right-radius:calc(var(--r-btn) - 1px)}
 .map-period__button{height:38px;padding:0 12px;border:0;border-radius:0;background:transparent;color:var(--text);
   font:600 var(--t-sm)/1 var(--font-ui);backdrop-filter:none;box-shadow:none}
 .map-period__button:hover{background:var(--surface-2)}
@@ -292,7 +294,7 @@ svg.w-3,svg.w-4{flex:none}
   .map-period__button--square{width:42px}
   .period-picker{flex:1;min-width:0}
   #period-btn{width:100%;justify-content:space-between}
-  .period-picker__panel{width:calc(100vw - 24px);left:0;right:auto;max-height:calc(100dvh - 220px);overflow:auto}
+  .period-picker__panel{position:fixed;left:12px;right:12px;top:60px;width:auto;max-height:calc(100dvh - 190px);overflow:auto}   /* fixed: the bar's own box is too narrow for a 7-column calendar */
   .cd{aspect-ratio:auto;min-height:38px}
   .mapwrap .map-button-cluster{top:58px;left:12px;right:12px;flex-direction:row;padding:4px;border-radius:var(--r-btn);max-height:none;overflow-x:auto;scrollbar-width:none}
   .mapwrap .map-button-cluster__scroll{flex-direction:row;gap:4px;overflow-x:auto;overflow-y:hidden}
