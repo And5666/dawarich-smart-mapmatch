@@ -38,6 +38,10 @@
       <p class="auth__sub" id="sub">Welcome back.</p>
 
       <form id="f" novalidate>
+        <div class="auth__field" id="code-row" hidden>
+          <label for="code">Invite code</label>
+          <input id="code" name="code" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="ABCD2345EFGH6789">
+        </div>
         <div class="auth__field" id="name-row" hidden>
           <label for="name">Your name</label>
           <input id="name" name="name" type="text" autocomplete="name" placeholder="Andrew" spellcheck="false">
@@ -45,6 +49,11 @@
         <div class="auth__field" id="email-row" hidden>
           <label for="email">Email</label>
           <input id="email" name="email" type="email" autocomplete="username" placeholder="you@example.com" spellcheck="false" autocapitalize="none">
+        </div>
+        <div class="auth__field" id="house-row" hidden>
+          <label for="house">Household name <span class="auth__opt">(optional)</span></label>
+          <input id="house" name="household" type="text" autocomplete="organization" placeholder="The Collin household">
+          <p class="auth__hint">Everyone you invite joins this household and can share their history with it.</p>
         </div>
         <div class="auth__field" id="pw-row">
           <label for="pw">Password</label>

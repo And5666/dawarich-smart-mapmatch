@@ -3,15 +3,17 @@
 async function load() {
   let r;
   try { r = await fetch('/api/config', { headers: { Accept: 'application/json' } }); } catch (e) { return {}; }
-  if (r.status === 401) {
-    location.replace('/login/?next=' + encodeURIComponent(location.pathname + location.search + location.hash));
-    await new Promise(() => {});            // never resolves: the page is leaving
-  }
-  if (r.status === 503) {                   // auth not configured: say so instead of a blank app
+  if (r.status === 401 || r.status === 503) {
+    /* signed out, or no account on this server yet: both are settled on the sign-in page */
+    if (!location.pathname.startsWith('/login')) {
+      location.replace('/login/?next=' + encodeURIComponent(location.pathname + location.search + location.hash));
+      await new Promise(() => {});          // never resolves: the page is leaving
+    }
     const j = await r.json().catch(() => ({}));
     document.addEventListener('DOMContentLoaded', () => {
+      if (document.querySelector('.setup-note')) return;
       document.body.insertAdjacentHTML('afterbegin', '<p class="setup-note" role="alert">' +
-        (j.error || 'Server not configured') + '. See the README.</p>');
+        (j.error || 'This server has no account yet') + '.</p>');
     });
     return {};
   }

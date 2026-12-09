@@ -372,3 +372,13 @@ svg.w-3,svg.w-4{flex:none}
 .timeline-day-modes .mode-chip[data-mode=drive]{border-color:color-mix(in srgb,var(--m-drive) 40%,var(--line))}
 .timeline-day-modes .mode-chip[data-mode=train]{border-color:color-mix(in srgb,var(--m-train) 40%,var(--line))}
 .timeline-day-modes .mode-chip[data-mode=flight]{border-color:color-mix(in srgb,var(--m-flight) 40%,var(--line))}
+
+/* ---- the Layers tab: one list of switches, each with a line saying what it draws ---- */
+.layer-list{display:flex;flex-direction:column;padding:0 0 var(--s4)}
+.layer-list__group{margin:var(--s4) 0 2px;padding:0 var(--s4);font:500 var(--t-label)/1.3 var(--font-ui);letter-spacing:.04em;text-transform:uppercase;color:var(--text-3)}
+.layer-list__group:first-child{margin-top:var(--s3)}
+.layer-row{padding:10px var(--s4);min-height:52px;cursor:pointer;background:none}
+.layer-row:hover{background:var(--accent-wash)}
+.layer-row__icon{display:inline-flex;margin-right:8px;vertical-align:-3px;color:var(--text-3)}
+.layer-row__icon svg{width:16px;height:16px}
+.layer-row .set-row__label{display:inline-flex;align-items:center}

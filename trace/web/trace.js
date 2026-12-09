@@ -88,8 +88,10 @@ function colours() {
     selBorder: ['dark', 'black'].includes(window.trace_flavor) ? { color: '#ffffff', opacity: .3, width: 9 } : null };
 }
 function extraColours() {
-  return { seq: [1, 2, 3, 4, 5].map(i => css('--seq' + i) || '#2563eb'), accent: css('--accent') || '#2563eb', home: css('--c3') || '#00b894', place: css('--accent') || '#2563eb',
-    street: css('--c-neutral') || '#888', casing: css('--surface-1') || '#fff', now: css('--now') || '#e11d48' };
+  /* places are ink, not a colour: colour on this map means how you travelled, and nothing else */
+  const ink = () => css('--text') || '#1a1916';
+  return { seq: [1, 2, 3, 4, 5].map(i => css('--seq' + i) || '#1a1916'), accent: css('--accent') || ink(), home: ink(), place: ink(),
+    street: css('--text-3') || '#7e7a71', casing: css('--surface-1') || '#fff', now: css('--now') || '#bf3f12' };
 }
 async function initMap() {
   if (!maplibregl || !DW) { $('#map').textContent = 'Map library not available.'; return; }
