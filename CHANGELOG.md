@@ -1,12 +1,18 @@
-## 2.13.6
+## 2.13.7
 
-A drive gap is never filled by a walk or cycle way. Engine 2.13.0 stopped a drive being matched on footpaths, but
-the gap filler still tried walk, cycle and drive slowest first, so a drive gap at a walking or cycling pace could be
-routed down a footway or cycleway and drawn as a drive (seen from Southway to Beckingham Road, Guildford,
-2026-09-22).
+A drive gap is never drawn as a walk or cycle way, and a drive gap with no car way is not drawn at all. Engine 2.13.0
+stopped a drive being matched on footpaths, but the gap filler still tried the pedestrian route for a short drive gap
+(a car route sent round the block by a one-way made the walk the only one that fitted) and then drew it as a drive.
+At Southway to Beckingham Road, Guildford, 2026-09-22 a 50 s, 106 m drive gap went down the footway; a lot of the
+first-point gaps did the same.
 
-- **`fill._any_route`.** A drive gap is routed by the car profile only. When the car way does not fit, the gap is
-  left unconnected instead of borrowing a footway or cycleway. Walk and ride gaps keep the old fallbacks.
+- **`fill.fill`.** A drive's short gap no longer gets the pedestrian fallback; only a ride keeps it. The car route is
+  tried first and judged on its own.
+- **`fill._any_route`.** A long drive gap is routed by the car profile only. When the car way does not fit, the gap
+  is left unconnected instead of borrowing a footway or cycleway.
+- **`assemble._filled`.** A drive gap that comes back `straight` (no car way at all) is marked `unlinked`, so the map
+  shows a gap instead of a straight line through houses. It still counts in the distance.
+- Tests: 2 new (a slow drive gap asks only for `auto`; a drive straight gap is not drawn).
 - Tests: 1 new (a slow drive gap asks only for `auto`).
 
 ## 2.13.4

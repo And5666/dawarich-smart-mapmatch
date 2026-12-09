@@ -383,6 +383,8 @@ def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mo
         pc = _piece(f["kind"], timed(f["coords"], a["timestamp"], b["timestamp"], mids, VMAX_KMH.get(mode)), n_in)
         if f.get("via"):
             pc["via"] = f["via"]          # routed as another mode than the stretch it is in
+        if mode == "drive" and f["kind"] == "straight":
+            pc["unlinked"] = True         # no car way across: a straight line through houses is not drawn (2.13.7)
     if f.get("why"):
         pc["why"] = f["why"]
     # The hole this piece bridges, so the editor can offer it as a gap to choose.

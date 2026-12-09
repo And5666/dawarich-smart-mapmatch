@@ -315,8 +315,8 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
     # the houses: on a real history many rides and drives lost routed stretches
     # (one by 1.5 km; another newly failed the sweep). A car's route that goes round the block is
     # still kept first: see judge().)
-    if profile and profile != "pedestrian" and chord <= SHORT_GAP_M:
-        profiles.append("pedestrian")
+    if profile and profile != "pedestrian" and mode != "drive" and chord <= SHORT_GAP_M:
+        profiles.append("pedestrian")   # a ride may use the footpaths; a car may not (2.13.7)
     attempts: list[tuple[str, list[dict[str, Any]], bool]] = []
     if strength != "strict":
         for prof in profiles:
