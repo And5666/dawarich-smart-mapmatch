@@ -10,7 +10,7 @@ from .match import fit_score, match_segment
 from .modes import label, runs, summary_speed
 from .quality import between, deviations, path_km, percentile
 
-ENGINE_VERSION = "2.13.8"
+ENGINE_VERSION = "2.13.9"
 MODES = ("walk", "cycle", "drive", "train", "stay", "raw")
 MOVING = ("walk", "cycle", "drive", "train")
 NO_MAP_FRAC = 0.75   # share of sampled fixes with no map under them: the trip is abroad
@@ -43,8 +43,8 @@ def _choose_road(fixes: list[dict[str, Any]], mode: str) -> tuple[str, dict[str,
     """Settle cycle-vs-drive by speed, and by fit where speed is ambiguous."""
     sp = summary_speed(fixes)
     # 2.13.0 also took a road speed held for a minute (modes.holds_driving_speed) or one Doppler reading
-    # backed by the ground (modes.device_peak_kmh) as proof of a car. Not used here (2.13.1): on
-    # a real history the only trip it changed was a mountain-bike ride whose
+    # backed by the ground (modes.device_peak_kmh) as proof of a car. Not used here (2.13.0): on
+    # real data the only trip it changed was a mountain-bike ride (a Garmin MTB activity) whose
     # 2.8 km descent became a drive. A bike holds 40 km/h for a minute downhill.
     if mode == "cycle" and sp["p90"] > 45:
         mode = "drive"
@@ -176,11 +176,11 @@ DETOUR_TRIES = 24         # matches tried per segment at most
 def _undetour(fixes: list[dict[str, Any]], mode: str, res: dict[str, Any]
               ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
     """A walk matched round a block it never went round: the line between two fixes is
-    longer than the way between them and longer than anyone could have walked in the time
-    (a walk up one street matched down the next one and back, 168 m in 80 s). Some
+    longer than the way between them and longer than he could have walked in the time
+    (up one street, matched down the next and back, 168 m in 80 s). Some
     fixes in between were reflected off the buildings, so the match is tried again
-    without them: the fewest, in a run of up to three, that make the line one that could
-    have been walked. They are reported as dropped ("detour"). _unhook does this for 300 m
+    without them: the fewest, in a run of up to three, that make the line one he could
+    have walked. They are reported as dropped ("detour"). _unhook does this for 300 m
     loops at any speed; this is the walking-pace one, judged by time."""
     if mode != "walk":
         return fixes, res, []
@@ -209,7 +209,7 @@ def _undetour(fixes: list[dict[str, Any]], mode: str, res: dict[str, Any]
                     continue
                 # Only a loop that would be drawn: one that follows the fixes round it. A line much
                 # longer than the way through the fixes is refused when the pieces are made (and the
-                # fixes drawn instead), so it is no reason to leave a fix out.
+                # fixes drawn instead), so it is no reason to leave a fix out (seen on a city street).
                 path = sum(haversine(p["lat"], p["lon"], q["lat"], q["lon"]) for p, q in zip(fx[i:j], fx[i + 1:j + 1]))
                 if line > DETOUR_DRAWN * path + DETOUR_EXTRA_M:
                     continue
@@ -447,11 +447,9 @@ def match_trip(points: list[dict[str, Any]], overrides: list[dict[str, Any]] | N
 
 
 STOP_LINK_MIN_M = 15.0     # the line already starts at the stop
-STOP_LINK_MAX_M = 400.0    # further than this, how the stop was left for the line to the line is not guessed
+STOP_LINK_MAX_M = 400.0    # further than this, how he got from the stop to the line is not guessed
 STOP_LINK_RATIO = 2.0      # a way to the stop this many times the straight distance (+ STOP_LINK_SLACK_M) is no way:
 STOP_LINK_SLACK_M = 50.0   # (3x + 100 m drew a 16 m step as a 143 m loop round the block, seen on real data)
-STOP_LINK_VEH_RATIO = 3.0  # on the road a way this many times the straight distance (+ STOP_LINK_VEH_SLACK_M) is no way:
-STOP_LINK_VEH_SLACK_M = 100.0  # a one-way system or a roundabout is normal; a footpath between two roads is not
 
 
 REACH_WINDOW_S = 300       # only the first (last) 5 min of a trip are checked against its stop
@@ -490,11 +488,12 @@ def _dry_walk(a: tuple[float, float], b: tuple[float, float]) -> list[tuple[floa
 def _link_profile(mode: str) -> tuple[str, float, float]:
     """How the line is joined to the stop. A car is never given a pedestrian route, however short the link: the
     route to the stop follows the roads, or the straight step does when no road fits (engine 2.13.0's rule, which
-    the stop links had gone around; engine 2.13.4). A bike follows its own ways; only a walk uses the footpaths."""
+    the stop links had gone around; engine 2.13.4). A ride keeps the walking join: the bike is wheeled out
+    of the door, and a bike route at 3x + 100 m brought back loops round the block (a 16 m step drawn as 143 m).
+    A car's road route is held to the same 2x + 50 m: at 3x + 100 m car joins went round the block (20 m drawn
+    as 116 m); refused, the join steps straight out of the car park instead."""
     if mode == "drive":
-        return "auto", STOP_LINK_VEH_RATIO, STOP_LINK_VEH_SLACK_M
-    if mode == "cycle":
-        return "bicycle", STOP_LINK_VEH_RATIO, STOP_LINK_VEH_SLACK_M
+        return "auto", STOP_LINK_RATIO, STOP_LINK_SLACK_M
     return "pedestrian", STOP_LINK_RATIO, STOP_LINK_SLACK_M
 
 
@@ -506,8 +505,8 @@ def _reachable(fixes: list[dict[str, Any]], stops: dict[str, Any], t_left: float
                t_arrived: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Set aside the first (last) fixes of a trip that could not have been reached from the stop it leaves (reaches)
     in the time: the dry way to them is much longer than the straight line (across water, a railway) and longer than
-    a walk could cover since leaving. Seen leaving a building on a harbour: the first fixes sat 40-55 m across the
-    water (the phone said 9-13 m); the dry way to them was 717 m, 60-90 s after leaving. They go only when a later
+    a walk could cover since leaving. Example: leaving a quay, the first fixes sat 40-55 m east across the
+    harbour (the phone said 9-13 m); the dry way to them is 717 m, 60-90 s after leaving. They go only when a later
     fix in the window can be reached; the line is then joined to that one (_to_stops)."""
     gone: list[dict[str, Any]] = []
     for end in ("start", "end"):
@@ -560,10 +559,10 @@ def _out_of(at: tuple[float, float], towards: tuple[float, float], step: float =
 def _to_stops(segments: list[dict[str, Any]], stops: dict[str, Any] | None) -> None:
     """Join the line to the places the trip starts and ends at (options["stops"] = {"start": [lat, lon],
     "end": [lat, lon]}, the dots of the stays either side). The line starts where the fixes start moving, often
-    out of the door and down the street, so on the map it began 30-300 m from the dot and looked cut off (a walk
-    from a building began halfway down the next street). The join is a way on the map: on the trip's own roads for
-    a car or a bike (engine 2.13.0: a car is never given a pedestrian route), on foot for a walk; or a straight
-    step when nothing is in the way, drawn like any line; nothing when neither fits."""
+    out of the door and down the street, so on the map it began 30-300 m from the dot and looked cut off (a walk home
+    began halfway down the street). The join is a way on the map: on the trip's
+    own roads for a car or a bike (engine 2.13.0: a car is never given a pedestrian route; his 2.13.4), on foot for
+    a walk; or a straight step when nothing is in the way, drawn like any line; nothing when neither fits."""
     if not stops:
         return
     drawn = [(s, p) for s in segments for p in s["pieces"]
@@ -581,10 +580,10 @@ def _to_stops(segments: list[dict[str, Any]], stops: dict[str, Any] | None) -> N
         chord = haversine(at[0], at[1], c[0], c[1])
         if not STOP_LINK_MIN_M <= chord <= STOP_LINK_MAX_M:
             continue
-        # The dot is usually inside the building the stop was in: it is left the shortest way, so the join may cross
+        # The dot is usually inside the building he was in: he leaves it the shortest way, so the join may cross
         # that building; only what lies beyond its door (other buildings, water) is in the way. (Before 2.13.3 the
-        # dot's own roof blocked every straight step, and the router's way out of it went round the block: on
-        # real data 13 lines stopped 40-170 m short of their stop.)
+        # dot's own roof blocked every straight step, and the router's way out of it went round the block: 13
+        # lines in his history stopped 40-170 m short of their stop.)
         dot, to = (at[0], at[1]), (c[0], c[1])
         profile, ratio, slack = _link_profile(seg["mode"])
         shape = None

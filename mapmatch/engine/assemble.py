@@ -248,7 +248,7 @@ def paused(line: list[dict[str, Any]]) -> list[tuple[float, float]]:
     """The line's positions with each pause (a find_stays run) as one point, its centre.
 
     A walk with rests in it is long beside the way it went only by the wander of
-    the phone while you sat still: an hour on the grass is metres of jitter every
+    the phone while he sat still: an hour on the grass is metres of jitter every
     minute. Judged as a zigzag, a real hour of walking about was thrown away and
     replaced by a route between its two ends."""
     out: list[tuple[float, float]] = []
@@ -336,7 +336,7 @@ def _filled(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mo
                 # off the paths (that is as long as it is far). The way there is the path a
                 # walker had time for, when it passes where the fixes were. Failing that,
                 # the fixes that are no zigzag and cross no wall: one step through a corner
-                # of a building is one fix too many, not seven (seen on a walk: seven
+                # of a building is one fix too many, not seven (seven
                 # fixes at 5-12 m heading steadily along the quay were thrown away for a
                 # straight line through the buildings). Only with nothing left is the line
                 # straight.
@@ -638,10 +638,10 @@ def stop_seam_times(s: dict[str, Any], t: dict[str, Any], length: float, mode: s
                     ta: float, tb: float) -> tuple[float, float]:
     """When the seam between a stop's dot and the trip runs, and the stop shortened to match.
 
-    The stop's dot is the middle of where you stood about; the first fix away from it is often
+    The stop's dot is the middle of where he stood about; the first fix away from it is often
     a hundred metres out, a second or two after the stop's last fix (the phone records little
-    while you stand still). Timed on those two clocks alone, the few steps from the dot came
-    out at 30 to 80 km/h on foot (engine 2.12.4: trips refused at push). The steps took the
+    while he stands still). Timed on those two clocks alone, the few steps from the dot came
+    out at 30 to 80 km/h on foot (engine 2.12.4: 11 trips refused at push). The steps took the
     time they take at the mode's usual pace, and that time came out of the stop: its end (or
     start) moves by as much, never by more than STOP_SHARE of the stop."""
     need = length / (TYPICAL_KMH.get(mode, 5.0) / 3.6)
@@ -666,7 +666,7 @@ def stop_seam_times(s: dict[str, Any], t: dict[str, Any], length: float, mode: s
 def _own_mode(pc: dict[str, Any], seg: dict[str, Any], mode: str) -> None:
     """A seam kept in a stop's segment (between two stops, or from a lone fix to one) is a move, not the stop.
 
-    It carries its own mode, so the point stream and the push treat it as moving (engine 2.12.10: a
+    It carries its own mode, so the point stream and the push treat it as moving (engine 2.12.10: one trip's
     280 m walk between two stops went out as part of the stop; the recorded fixes along it stayed and
     Dawarich drew them straight)."""
     if seg["mode"] == "stay" and pc.get("kind") != "stay":

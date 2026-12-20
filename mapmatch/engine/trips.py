@@ -7,7 +7,7 @@ not trips.
 A trip runs from the stay it leaves to the stay it reaches: it takes the last
 fix of the stay before it and the first fix of the stay after it, so the step
 from the door to the road is matched like the rest. Left out, that step was in
-no trip and Dawarich drew it as a straight line (engine 2.12.7: pushed trips
+no trip and Dawarich drew it as a straight line (engine 2.12.7: 10 pushed trips
 of a logger that wrote a fix a minute, 170 to 640 m each).
 """
 from __future__ import annotations

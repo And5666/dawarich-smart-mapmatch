@@ -451,3 +451,46 @@ def test_a_spot_you_keep_pausing_at_becomes_a_place():
     known = [(p["t0"], p["lat"], p["lon"]) for p in paused]
     assert any(s["kind"] == "stay" and L.dist((s["lat"], s["lon"]), MIDWAY) < 50
                for s in L.segments(L.l1(third)[0], known=known))
+
+
+def _hike_with_stops(stop_min=(30, 73)):
+    """Walk, stand still, walk, stand still, walk: all on the watch, far from anywhere stopped at before."""
+    kw = dict(dev="watch", kind="watch", stream="garmin", source="garmin", acc=5.0)
+    pts, t, at = still(0, 590, HOME), 600, HOME
+    marks = []
+    for k, m in enumerate(stop_min + (None,)):
+        nxt = (at[0], at[1] + 0.0250)
+        w = ride(t, at, nxt, 3.5, every=4, **kw)
+        pts += w
+        t, at = w[-1]["t"] - T0 + 4, nxt
+        if m:
+            pts += still(t, t + m * 60, at, every=10, **kw)
+            marks.append((t, t + m * 60))
+            t += m * 60 + 10
+    return pts, marks, t
+
+
+def test_stops_inside_one_hike_are_pauses_not_a_split_route():
+    """A stop on a ridge and a long one at the summit used to make three walks. Inside one Garmin hike
+    (20+ min of it on both sides) a stop at a new spot is a pause: one trip, both stops kept in info.pauses."""
+    pts, marks, end = _hike_with_stops()
+    hike = [(T0 + 600, T0 + end, "hiking", 7)]
+    segs = L.segments(pts, acts=hike)
+    walks = [x for x in segs if x["kind"] == "trip" and x["t0"] > T0 + 590]
+    assert len(walks) == 1 and walks[0]["info"]["activity"]["type"] == "hiking"
+    ps = walks[0]["info"]["pauses"]          # the stay's edges are the walk in/out trimmed off: times within 3 min
+    assert len(ps) == 2 and all(abs(p["t0"] - T0 - a) < 180 and abs(p["t1"] - T0 - b) < 180 for p, (a, b) in zip(ps, marks))
+    assert not [x for x in segs if x["kind"] == "stay" and x["t0"] > T0 + 700]
+    # the watch paused at the summit (a silence over the 45 min gap limit inside the pause) is not a hole in the route
+    pts3, marks3, end3 = _hike_with_stops()
+    sil = [x for x in pts3 if not (T0 + marks3[1][0] + 600 < x["t"] < T0 + marks3[1][1] - 600)]
+    segs3 = L.segments(sil, acts=[(T0 + 600, T0 + end3, "hiking", 7)])
+    assert not [x for x in segs3 if x["kind"] == "gap"], "one route, the silence is inside the stop"
+    assert len([x for x in segs3 if x["kind"] == "trip" and x["t0"] > T0 + 590]) == 1
+    # the same stops in a ride (a shop, a cafe) or with no activity stay visits
+    for acts in ([(T0 + 600, T0 + end, "cycling", 8)], []):
+        segs = L.segments(pts, acts=acts)
+        assert len([x for x in segs if x["kind"] == "stay" and x["t0"] > T0 + 700]) == 2
+    # a long stop at the end of the hike (activity stops within 20 min of it) is a visit, not a pause
+    hike_end = [(T0 + 600, T0 + marks[1][0] + 600, "hiking", 9)]
+    assert len([x for x in L.segments(pts, acts=hike_end) if x["kind"] == "stay" and x["t0"] > T0 + marks[1][0] - 300]) == 1

@@ -74,6 +74,8 @@ def breakage(profile: str) -> float:
     return float(PROFILES[profile]["trace_options"]["breakage_distance"])
 
 
+# No edge.source_percent_along / edge.target_percent_along: Valhalla 3.9.3 rejects them ("Invalid filter attribute",
+# 19 errors a day each) and never sends them, so the code below always used its 0.0 / 1.0 defaults. Same result without them.
 ATTRIBUTES = [
     "shape",
     "matched.point",
@@ -85,8 +87,6 @@ ATTRIBUTES = [
     "matched.end_route_discontinuity",
     "edge.begin_shape_index",
     "edge.end_shape_index",
-    "edge.source_percent_along",
-    "edge.target_percent_along",
     "edge.road_class",
     "edge.use",
     "edge.length",
@@ -101,8 +101,8 @@ class ValhallaDown(RuntimeError):
     """Valhalla did not answer (refused, reset, timed out: e.g. restarting after running out of memory).
 
     Deliberately not a ValhallaError: every "no road fits, keep the GPS" fallback catches that one, and
-    an outage must not become a result (engine 2.12.8: Valhalla was killed mid re-match and the trips
-    matched meanwhile came back as raw GPS, some of them pushed). It fails the trip's match; its last result stays."""
+    an outage must not become a result (29 Nov, 2.12.8: Valhalla was killed mid re-match and 12 trips
+    came back as raw GPS, 6 of them pushed). It fails the trip's match; its last result stays."""
 
 
 # The portal keeps the Valhalla address in its database (one server for every
@@ -223,6 +223,31 @@ def off_paths(points: list[tuple[float, float]], reach: float = PATH_REACH_M) ->
         if not edges:
             return True
     return False
+
+
+# Ways a car may use (Valhalla edge "use"). A walk or bike route that runs only on these is a way a car could have
+# taken too: footways, cycleways, paths, steps, bridleways, pedestrian streets and tracks are not.
+CAR_WAYS = frozenset({"road", "ramp", "turn_channel", "driveway", "alley", "parking_aisle", "drive_through",
+                      "culdesac", "living_street", "service_road", "rest_area", "service_area"})
+NOT_CAR_SLACK_M = 15.0     # this much off car ways is the snap at the ends, not a footpath
+
+
+def car_ways(shape: list[tuple[float, float]]) -> bool:
+    """True when every way under `shape` (a route found on foot or by bike) is one a car may use, within
+    NOT_CAR_SLACK_M. False when one is not, or the server can't say: then the route is not given to a car."""
+    if len(shape) < 2:
+        return False
+    body = {"shape": [{"lat": float(p[0]), "lon": float(p[1])} for p in shape], "costing": "pedestrian",
+            "shape_match": "map_snap", "filters": {"attributes": ["edge.use", "edge.length"], "action": "include"}}
+    try:
+        res = post("/trace_attributes", body)
+    except ValhallaError:
+        return False
+    edges = (res or {}).get("edges") or []
+    if not edges:
+        return False
+    off_km = sum(float(e.get("length") or 0.0) for e in edges if (e.get("use") or "") not in CAR_WAYS)
+    return off_km * 1000.0 <= NOT_CAR_SLACK_M
 
 
 def _shape_item(p: dict[str, Any], default_radius: float, narrow: bool = False) -> dict[str, Any]:

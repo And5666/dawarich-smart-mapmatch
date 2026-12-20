@@ -90,15 +90,15 @@ TRIM_MAX_KMH = 30.0    # ...at a pace someone slowing into a stop goes: faster i
 def _trim_wide(fixes: list[dict[str, Any]], i: int, j: int, min_n: int, min_s: int) -> tuple[int, int]:
     """A wide stop (dwell, milling) without the way in and out of it.
 
-    The run grows from its first fix, and its running centre follows you in: on a
+    The run grows from its first fix, and its running centre follows him in: on a
     ride that slows into a stop, the first fix of the run can be 150-200 m short of
-    where you stood (engine 2.12.8: the last half-minute of riding
+    where he stood (engine 2.12.8: trips 116 and 193, the last half-minute of riding
     put into the stop, and the line jumped straight to its dot and back). An edge fix
     is the way in when it is beyond a stay's reach of the centre (STAY_RADIUS_M, more
     for a fix the phone was unsure of) and the phone was logging densely there
     (TRIM_DENSE_S to the next fix in) at an approach's pace (TRIM_MAX_KMH): fixes a
-    minute apart wandering 60-100 m round a tent are the stop itself, and
-    a 100 m jump in a few seconds as you arrive is scatter the stop rightly hides. The centre is worked out again after each
+    minute apart wandering 60-100 m round a tent are the stop itself (2.4, #318), and
+    a 100 m jump in a few seconds as he arrives is scatter the stop rightly hides. The centre is worked out again after each
     trim; a stop that would no longer be one (min_n fixes, min_s) is kept whole."""
     def far(c: tuple[float, float], p: dict[str, Any]) -> bool:
         r = STAY_RADIUS_M + min(30.0, max(0.0, (p.get("accuracy") or 0.0) - 20.0))

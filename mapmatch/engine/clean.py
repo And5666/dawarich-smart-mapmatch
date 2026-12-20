@@ -333,8 +333,8 @@ def _unsure_fixes(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list
 # Between buildings a phone's position can sit 20-40 m to one side of the street for a
 # few fixes while its heading stays true: the heading comes from the Doppler shift of
 # the satellites' signals, which a reflection off a wall barely moves, the position
-# from their delay, which it does. Seen on a city walk: two fixes at
-# 8-9 m accuracy 28 m off the street, on the next street over, both heading up the street
+# from their delay, which it does. Seen once in a city street: two fixes at
+# 8-9 m accuracy 28 m off the street, in the next street, both heading along the first street
 # (349 and 338 degrees); the walk was matched round the block. Nobody gets 20 m to the
 # side of the way they are going while heading along it: such a fix is dropped
 # ("course"). Only phones that report a heading are judged, only while moving.
@@ -347,11 +347,11 @@ SIDEWAYS_GOOD_ACC = 20.0   # the fixes it is reckoned from are at least this goo
 SIDEWAYS_MIN_LINE_M = 25.0 # and the headings take it at least this far between them
 SIDEWAYS_CLOSE_M = 15.0    # and join them, sideways, within this
 # On a bike the reckoning runs 60-500 m between the fixes it starts from and a 15-20 m
-# miss is its own error, not the fix's: checked against a watch's track of every ride over
-# two months, every fix it took out on a ride was within 3-7 m of the watch. Walking pace only.
+# miss is its own error, not the fix's: checked against Garmin's track of every ride since
+# On one ride, every fix it took out on a ride was within 3-7 m of the watch. Walking pace only.
 SIDEWAYS_MAX_MPS = 2.5
-# A heading is where the phone pointed at that second. Every 30 s (a sparse logger) three of them
-# miss the zigzag over a crossing: only reckoned over fixes this close.
+# A heading is where the phone pointed at that second. Every 30 s (GPSLogger) three of them
+# miss the zigzag over a crossing (seen at a city crossing): only reckoned over fixes this close.
 SIDEWAYS_MAX_STEP_S = 22
 
 
@@ -482,7 +482,7 @@ def _settle(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[
             if len(run) >= 3 and ground.available() else None
         # Still on the move: fixes the phone is sure of, going at a walk or more, a step at
         # a time in the way it heads. Nothing up to the last of them is a tangle or "inside"
-        # (a walk to a building lost its last 90 s, 25 fixes at 2-5 m, 1.2 m/s,
+        # (a walk to a quay lost its last 90 s, 25 fixes at 2-5 m, 1.2 m/s,
         # because one fix at the start of them was under a roof).
         last = _last_moving(run, rev)
         if door is not None and len(run) - door >= 3 and max(_m(run[door], p) for p in run[door + 1:]) <= SETTLE_DOOR_M:
@@ -592,8 +592,8 @@ def _shore(p: dict[str, Any], before: dict[str, Any] | None, after: dict[str, An
 def _afloat(out: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Fixes the basemap puts on water (and not on a bridge), unless a run of them travels (a ferry crossing is a
     journey): one within SHORE_M of dry ground is moved onto it, on the walk's side (a quayside walk drawn a few metres
-    out in the harbour); one further out is an error and is dropped. Dropping them all cut the start off quayside walks:
-    the first 5 fixes along a quay went and the line began 300 m on."""
+    out in the harbour); one further out is an error and is dropped. Dropping them all cut the start off walks from a
+    quay: the first 5 fixes along it went and the line began 300 m on."""
     if not ground.available():
         return out, []
     wet = [ground.wet(p["lat"], p["lon"]) for p in out]

@@ -1,5 +1,18 @@
 # Changes
 
+## 2.14.1
+
+The map matcher catches up with the engine fixes made while using it every day, and a hike is one route.
+
+- **Engine 2.13.9.** A ride keeps the walking join at its stop, and a car's road join is held to the same 2x + 50 m, so
+  stop links stop going round the block. A short drive gap takes the walking or bike route only when every way under it
+  is one a car may use (`valhalla.car_ways`); otherwise the recorded fix stays. Routes are judged at the pace of the
+  mode they were asked for, so a slow stretch of motorway traffic with a silent phone is a car, not a ride.
+  New tests cover each.
+- **A hike is one route.** In Trace, a stop wholly inside one Garmin hiking activity, with at least 20 min of the
+  activity before and after it, is a pause on the way, not a visit (layers v14). A silence inside a pause (the watch
+  paused at the summit) no longer splits the trip. Stops inside rides and walks stay visits.
+
 ## 2.14.0
 
 A redesign of the Trace app, and accounts in place of the shared password.

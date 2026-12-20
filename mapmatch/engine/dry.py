@@ -2,8 +2,8 @@
 
 The map-matcher and the router follow ways, and OpenStreetMap has ways on the water:
 floating pontoons are footways and steps, a ferry is a line across a harbour. A walk round
-the head of a dock came out drawn across it, on a pontoon nobody can cross (engine 2.13.0,
-seen on several trips in one harbour). The basemap knows where the water
+the head of a dock came out drawn across it, on a pontoon nobody can cross (engine 2.13.0:
+five trips at a harbour inlet). The basemap knows where the water
 is (ground.py), so every piece the engine made up (matched, routed, or a plain line between
 two fixes) is measured against it once the trip is assembled. Where a stretch of it is on
 the water for more than WET_ALLOW_M (GPS wobble at a quay edge, a line clipping a corner of
@@ -28,8 +28,9 @@ from .assemble import _piece, timed
 from .fill import OPEN_M, PROFILE, SHORT_GAP_M, TRAIL_MODES, TYPICAL_KMH, VMAX_KMH, _plausible, _through, _way_round
 from .geo import haversine
 
-# How much water a drawn line may cross, measured on a real history of about 600 trips: past the water's edge
-# (ground.EDGE_M, 3 m) paths along river banks reached 4 m at most; every line over a pontoon 11.6 m or more.
+# How much water a drawn line may cross, from 598 real trips: past the water's edge (ground.EDGE_M, 3 m) the
+# paths along banks (a river, a cut) reach 4 m at most; every line over a pontoon at a harbour inlet 11.6 m
+# or more.
 WET_ALLOW_M = 8.0        # a drawn line may run this far over water (beyond the edge) in one crossing
 JOIN_GAP_M = 40.0        # wet stretches closer than this along the line are one crossing
 ANCHOR_M = 15.0          # the new route starts and ends this far back on the dry line
@@ -201,8 +202,8 @@ def keep_off_water(segments: list[dict[str, Any]], fixes: list[dict[str, Any]]) 
                     pc = _piece("filled", timed(shape, a["timestamp"], b["timestamp"], mids, VMAX_KMH.get(mode)), len(mids))
                     pc["water"] = "rerouted"
                 elif mode in TRAIL_MODES and mids and _walkable(a, mids, b):
-                    # No mapped way fits, but the recorded fixes go round the water on dry open ground (a plaza with a
-                    # fountain pool at the head of a harbour): the line is what was recorded.
+                    # No mapped way fits, but his own fixes go round the water on dry open ground (a plaza with a
+                    # fountain pool at the head of a harbour inlet): the line is what he recorded.
                     pc = _piece("recorded", [[f["lat"], f["lon"], f["timestamp"], 1] for f in (a, *mids, b)], len(mids))
                     pc["water"] = "recorded"
                     pc["why"] = ["water"]

@@ -1449,6 +1449,7 @@ def test_a_short_car_gap_with_no_car_route_keeps_the_recorded_fix(fake_valhalla,
             raise valhalla.ValhallaError("HTTP 400: no route")
         return fake_valhalla(path, body, timeout)
     monkeypatch.setattr(valhalla, "post", post)
+    monkeypatch.setattr(valhalla, "car_ways", lambda shape: False)     # the walking route is a footway
     a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
     lat, lon = offset(LAT0, LON0, 150, 0)                   # a hop (under HOLE_M), with a fix between
     mid = {"lat": offset(LAT0, LON0, 75, 5)[0], "lon": offset(LAT0, LON0, 75, 5)[1], "timestamp": T0 + 15}
@@ -1786,7 +1787,7 @@ def test_a_stop_inside_a_building_is_joined_out_of_its_door(monkeypatch):
     # anything starting inside the building is 'blocked' by it; from its door the way is clear
     monkeypatch.setattr(ground, "blocked", lambda la0, lo0, la1, lo1: "buildings" if ground.indoors(la0, lo0) else "")
     # the router only knows the street behind: round the block
-    monkeypatch.setattr(api, "_dry_walk", lambda a, b: [a, (a[0] + 0.002, a[1]), (b[0] + 0.002, b[1]), b])
+    monkeypatch.setattr(api, "_dry_way", lambda a, b, profile="pedestrian": [a, (a[0] + 0.002, a[1]), (b[0] + 0.002, b[1]), b])
     segs = _line_from(50)
     first = segs[0]["pieces"][0]["coords"][0]
     api._to_stops(segs, {"start": [LAT0, LON0]})
@@ -1926,3 +1927,104 @@ def test_a_drive_straight_through_buildings_is_not_drawn(monkeypatch):
     seg = {"mode": "drive", "pieces": [{"kind": "straight", "coords": coords, "km": 0.09, "n_in": 0}]}
     assemble.unlink([seg])
     assert seg["pieces"][0].get("unlinked") is True
+
+
+# ---------------------------------------------------------------- 2.13.9: motorway hops, stop links, car ways
+def _fx(rows):
+    return [{"timestamp": T0 + t, "lat": la, "lon": lo, "accuracy": 20.0} for t, la, lo in rows]
+
+
+def test_motorway_hop_into_a_stop_is_a_car_not_a_ride():
+    """A few fixes in slow traffic, then 90 km in 71 min with the
+    phone silent, ending at a stop. Was cycle."""
+    town = [(0, 10.882, 10.383), (1133, 10.881, 10.381), (1183, 10.878, 10.375), (1708, 10.843, 10.309),
+            (5482, 10.8, 10.178), (5514, 10.8001, 10.1781)]
+    stop = [(9776 + k * 180, 10.001, 10.017) for k in range(7)]
+    labels, _, _ = label(_fx(town + stop))
+    assert set(labels[:6]) == {"drive"} and set(labels[6:]) == {"stay"}
+
+
+def test_long_ride_with_a_silent_hour_stays_a_ride():
+    """25 km in an hour with the phone silent is a bike; so is a ride followed by a short fast hop."""
+    ride = [(k * 20, 51.40 + k * 0.0009, -2.60) for k in range(60)]
+    quiet = [(1180 + 3600, 51.40 + 59 * 0.0009 + 0.21, -2.60)]
+    more = [(4780 + k * 20, quiet[0][1] + k * 0.0009, -2.60) for k in range(1, 40)]
+    labels, _, _ = label(_fx(ride + quiet + more))
+    assert "drive" not in labels
+
+
+def test_road_hop_leaves_a_mode_set_by_hand():
+    pts = _fx([(0, 10.8, 10.178), (32, 10.8001, 10.178), (4294, 10.001, 10.017)])
+    labels, _, _ = label(pts, [{"t0": T0, "t1": T0 + 9999, "mode": "cycle"}])
+    assert set(labels) == {"cycle"}
+
+
+def test_a_ride_stop_link_is_wheeled_out_on_foot_not_round_the_block(fake_valhalla, monkeypatch):
+    """A bike route at 3x + 100 m for a ride's stop link took ride joins round the block again (a 16 m step
+    drawn as 143 m). A ride keeps the walking join at 2x + 50 m."""
+    from mapmatch.engine import api
+    assert api._link_profile("cycle") == ("pedestrian", api.STOP_LINK_RATIO, api.STOP_LINK_SLACK_M)
+    assert api._link_profile("drive") == ("auto", api.STOP_LINK_RATIO, api.STOP_LINK_SLACK_M), "no loop round the block for a car either"
+    profiles = _route_profiles(monkeypatch, fake_valhalla)
+    pts = track([(150, 0)] * 12, start=offset(LAT0, LON0, 40, 0))       # 150 m / 30 s = 18 km/h
+    out = match_trip(pts, None, {"stops": {"start": (LAT0, LON0)}})
+    assert {s["mode"] for s in out["segments"]} == {"cycle"}
+    assert profiles[-1] == "pedestrian", profiles
+
+
+def _no_car_route(fake_valhalla, monkeypatch):
+    def post(path, body, timeout=120.0):
+        if path == "/route" and body.get("costing") == "auto":
+            raise valhalla.ValhallaError("HTTP 400: no route")
+        return fake_valhalla(path, body, timeout)
+    monkeypatch.setattr(valhalla, "post", post)
+
+
+def test_a_short_car_gap_on_car_ways_takes_the_walking_route(fake_valhalla, monkeypatch):
+    """A 0.4 km drive gap with no car route; the walking route ran on a service road all the way.
+    2.13.7 left it a gap; a way a car may use is drawn."""
+    _no_car_route(fake_valhalla, monkeypatch)
+    monkeypatch.setattr(valhalla, "car_ways", lambda shape: True)
+    a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
+    lat, lon = offset(LAT0, LON0, 150, 0)
+    mid = {"lat": offset(LAT0, LON0, 75, 5)[0], "lon": offset(LAT0, LON0, 75, 5)[1], "timestamp": T0 + 15}
+    b = {"lat": lat, "lon": lon, "timestamp": T0 + 30}
+    out = fill(a, [mid], b, "drive")
+    assert out["kind"] == "filled", out.get("why")
+
+
+def test_a_long_drive_gap_takes_a_bike_route_only_on_roads(fake_valhalla, monkeypatch):
+    """3.1 km in 286 s, the car route judged too long, the bike route 4.1 km all on unclassified and
+    residential roads. It fills the gap (via cycle) when every way is one a car may use, and never when one is not."""
+    from mapmatch.engine import fill as F
+    _no_car_route(fake_valhalla, monkeypatch)
+    a = {"lat": LAT0, "lon": LON0, "timestamp": T0}
+    lat, lon = offset(LAT0, LON0, 0, 3100)
+    b = {"lat": lat, "lon": lon, "timestamp": T0 + 286}
+    monkeypatch.setattr(valhalla, "car_ways", lambda shape: True)
+    got = F._any_route(a, b, "drive", 3100.0, set())
+    assert got and got[0] == "cycle"
+    monkeypatch.setattr(valhalla, "car_ways", lambda shape: False)
+    assert F._any_route(a, b, "drive", 3100.0, set()) is None
+
+
+def test_car_ways_reads_the_way_types(monkeypatch):
+    """Only roads, service roads, car parks and the like count; 15 m off them is the snap at the ends."""
+    def answer(edges):
+        monkeypatch.setattr(valhalla, "post", lambda path, body, timeout=120.0: {"edges": edges})
+    shape = [(LAT0, LON0), (LAT0 + 0.001, LON0)]
+    answer([{"use": "road", "length": 0.5}, {"use": "service_road", "length": 0.1}, {"use": "parking_aisle", "length": 0.05}])
+    assert valhalla.car_ways(shape)
+    answer([{"use": "road", "length": 0.5}, {"use": "footway", "length": 0.01}])
+    assert valhalla.car_ways(shape), "10 m of footway at an end is the snap"
+    answer([{"use": "road", "length": 0.5}, {"use": "footway", "length": 0.03}])
+    assert not valhalla.car_ways(shape)
+    answer([{"use": "road", "length": 0.3}, {"use": "cycleway", "length": 0.2}])
+    assert not valhalla.car_ways(shape)
+    answer([])
+    assert not valhalla.car_ways(shape), "no answer is no"
+
+    def down(path, body, timeout=120.0):
+        raise valhalla.ValhallaError("HTTP 500")
+    monkeypatch.setattr(valhalla, "post", down)
+    assert not valhalla.car_ways(shape)

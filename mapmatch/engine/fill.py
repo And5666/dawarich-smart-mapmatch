@@ -157,8 +157,11 @@ def _any_route(a: dict[str, Any], b: dict[str, Any], mode: str, chord: float,
     """(mode, shape) of a believable way from a to b in the time it took: a
     train when both ends are at stations and rails join them, else on foot, by
     bike or by car, whichever the pace allows, slowest first. A car is never
-    given a walk or cycle way (engine 2.13.0's rule). None when nothing fits:
-    the two fixes are then left unconnected."""
+    given a walk or cycle way (engine 2.13.0's rule): a bike or walking route
+    is taken for a car only when it is judged at a car's pace and every way
+    under it is one a car may use (a 4 km bike route all on roads used to be
+    lost to a gap). None when nothing fits: the two fixes are then left
+    unconnected."""
     dt = b["timestamp"] - a["timestamp"]
     if dt <= 0:
         return None
@@ -169,17 +172,21 @@ def _any_route(a: dict[str, Any], b: dict[str, Any], mode: str, chord: float,
             length = _length(shape)
             if length <= 1.6 * chord + 500.0 and length / dt * 3.6 <= VMAX_KMH["train"] * 1.1:
                 return "train", shape
-    order = ("drive",) if mode == "drive" else ("walk", "cycle", "drive")
-    for m in order:
-        if PROFILE[m] in tried or kmh > VMAX_KMH[m] or (m == "walk" and kmh > LONG_WALK_KMH):
+    # (routed as, judged at the pace of)
+    order = (("drive", "drive"), ("cycle", "drive"), ("walk", "drive")) if mode == "drive" \
+        else (("walk", "walk"), ("cycle", "cycle"), ("drive", "drive"))
+    for m, pace in order:
+        if PROFILE[m] in tried or kmh > VMAX_KMH[pace] or (pace == "walk" and kmh > LONG_WALK_KMH):
             continue
         r = valhalla.route([a, b], PROFILE[m])
         if not r:
             continue
         shape = r["shape"]
-        if _plausible(shape, a, b, [], VMAX_KMH[m], TYPICAL_KMH[m], chord, chord, True, False, m):
+        if _plausible(shape, a, b, [], VMAX_KMH[pace], TYPICAL_KMH[pace], chord, chord, True, False, pace):
             continue
         if _way_round(_length(shape), chord):
+            continue
+        if m != pace and not valhalla.car_ways(shape):
             continue
         return m, shape
     return None
@@ -190,7 +197,7 @@ OPEN_STEP_M = 120.0          # or the route's way to the edge of open ground, th
 OPEN_STEP_RATIO = 1.6        # and the whole thing no longer than this x the hop + OPEN_STEP_SLACK_M
 OPEN_STEP_SLACK_M = 60.0
 OPEN_STRAIGHT_COST = 1.5     # a metre drawn straight counts this much against a metre on a mapped way: the line
-                             # follows the paths it can (up a flight of steps) and steps across only the open part
+                             # follows the paths it can (up some steps) and steps across only the open part
 OPEN_STEP_MAX_M = 300.0      # only for short hops: a long gap has better ways (other profiles, _any_route)
 
 
@@ -202,8 +209,8 @@ def _open(p: tuple[float, float], q: tuple[float, float]) -> bool:
 def _open_step(a: tuple[float, float], b: tuple[float, float], shapes: list[list[tuple[float, float]]],
                chord: float) -> list[tuple[float, float]] | None:
     """Squares, plazas and quay yards are open ground the router has no way across, so every route it offers goes
-    round them (a quay yard: up a flight of steps, round by the next street and back along the quay, for 25 m of open
-    yard; round a fountain pool at the head of a harbour). On foot or a bike people cross them. The
+    round them (a quay yard: up some steps, round by the next street and back along the quay, for 25 m of open
+    yard; round a fountain pool at the head of an inlet). On foot or a bike people cross them. The
     straight hop when nothing is in its way; else the route with one straight step across open ground cutting out a
     loop (at either end or in the middle). The shortest that is dry and through no building; None when nothing is
     short enough."""
@@ -311,12 +318,14 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
     # routes loop round the block. A walking route follows the same streets
     # without those restrictions, so try it before giving up on a short gap.
     # (2.13.0 dropped this fallback for every mode, to keep cars off footpaths.
-    # Kept in 2.13.1: without it the gap is drawn straight instead, through
-    # the houses: on a real history many rides and drives lost routed stretches
-    # (one by 1.5 km; another newly failed the sweep). A car's route that goes round the block is
+    # Kept in 2.13.0: without it the gap is drawn straight instead, through
+    # the houses: 17 rides and the drives 317, 357, 360, 422 lost routed stretches
+    # (422 by 1.5 km; 317 newly failed the sweep). A car's route that goes round the block is
     # still kept first: see judge().)
-    if profile and profile != "pedestrian" and mode != "drive" and chord <= SHORT_GAP_M:
-        profiles.append("pedestrian")   # a ride may use the footpaths; a car may not (2.13.7)
+    # A ride may use the footpaths; a car may not: a car takes the walking route only when every
+    # way under it is one a car may use (e.g. a car park's service road).
+    if profile and profile != "pedestrian" and chord <= SHORT_GAP_M:
+        profiles.append("pedestrian")
     attempts: list[tuple[str, list[dict[str, Any]], bool]] = []
     if strength != "strict":
         for prof in profiles:
@@ -371,6 +380,8 @@ def fill(a: dict[str, Any], mids: list[dict[str, Any]], b: dict[str, Any], mode:
             r2 = valhalla.route(locs, prof, radius=NEAR_WAY_M)
             if r2 and len(r2["shape"]) >= 2 and not judge(r2["shape"], check):
                 shape, bad = r2["shape"], ""
+        if not bad and mode == "drive" and prof == "pedestrian" and not valhalla.car_ways(shape):
+            bad = "not_car_way"           # a walking route down a footway is no way for a car (his 2.13.7)
         if not bad and not mids and not force and mode in TRAIL_MODES and chord <= OPEN_M \
                 and _length(shape) > 1.15 * chord + 10.0 and ground.available() \
                 and not ground.blocked(a["lat"], a["lon"], b["lat"], b["lon"]):

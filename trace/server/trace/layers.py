@@ -28,7 +28,8 @@ from .config import TZ
 
 L1_VER = 4          # v3: 'still' fixes (speed 0, worse than moving neighbours) left out; v4: 'still' also on slow walks
                     # (2x the moving neighbours' accuracy)
-L2_VER = 13         # v3: activities (e.g. a sports watch) set the mode of the legs they cover; v4: flights;
+L2_VER = 14         # v14: a stop inside one Garmin hike with 20+ min of it on both sides is a pause, so a hike is one route;
+                    # v3: activities (e.g. a sports watch) set the mode of the legs they cover; v4: flights;
                     # v5: back-to-back stays < 1 min apart within 150 m are one visit;
                     # v6: a stay is cut at 30 h of silence (no fix, no heartbeat);
                     # v7: stays aren't merged over a real excursion (> 250 m away and back);
@@ -441,7 +442,17 @@ PLACE_M = 75.0            # ... a spot with PLACE_VISITS earlier stops (home, th
 PLACE_VISITS = 2          # keeps the 10-minute rule. Shorter at a new spot: part of the trip, not a visit.
 
 
-def _pauses_on_the_way(pts: list[dict], stays: list[list], known: list[tuple[float, float, float]]
+HIKE_PAUSE_S = 20 * 60    # a stop inside one Garmin hike with this much of the hike before and after it is a pause
+
+
+def _in_one_hike(t0: float, t1: float, acts) -> bool:
+    """The stop lies wholly inside one Garmin 'hiking' activity that began HIKE_PAUSE_S or more before it and carried on
+    that long after it. Only hiking: a stop inside a ride or a walk is a shop, a cafe, a visit. Without this, a stop on
+    the ridge and one at the summit split one hike into three walks."""
+    return any(typ == "hiking" and a0 + HIKE_PAUSE_S <= t0 and t1 + HIKE_PAUSE_S <= a1 for a0, a1, typ, _ in acts)
+
+
+def _pauses_on_the_way(pts: list[dict], stays: list[list], known: list[tuple[float, float, float]], acts=()
                        ) -> tuple[list[list], list[dict]]:
     """Which stops are visits. Standing still on the way (a crossing, a wait, outside a shop) must not become a visit
     to whatever is nearby. At a spot never stopped at before (fewer than PLACE_VISITS earlier stops within PLACE_M,
@@ -457,7 +468,7 @@ def _pauses_on_the_way(pts: list[dict], stays: list[list], known: list[tuple[flo
         inner = 0 < a and b < len(pts) - 1
         repeat = sum(1 for x in seen if x[0] < t0 and dist((x[1], x[2]), mid) <= PLACE_M)
         seen.append((t0, mid[0], mid[1]))
-        if inner and t1 - t0 < NEW_SPOT_MIN_S and repeat < PLACE_VISITS:
+        if inner and repeat < PLACE_VISITS and (t1 - t0 < NEW_SPOT_MIN_S or _in_one_hike(t0, t1, acts)):
             pauses.append({"t0": t0, "t1": t1, "lat": round(mid[0], 6), "lon": round(mid[1], 6)})
             continue
         kept.append([a, b, mid])
@@ -534,7 +545,7 @@ def segments(pts: list[dict], beats: list[float] = (), c=C, acts=(), known=()) -
                 stays[-1][2] = _mid(pts, stays[-1][0], b)   # inside a building) isn't two visits
                 continue
         stays.append([a, b, mid])
-    stays, pauses = _pauses_on_the_way(pts, stays, list(known))
+    stays, pauses = _pauses_on_the_way(pts, stays, list(known), acts)
     out: list[dict] = []
 
     def leg(seg: list[dict], k: int, n: int, band: int) -> None:
@@ -573,7 +584,9 @@ def segments(pts: list[dict], beats: list[float] = (), c=C, acts=(), known=()) -
     def moves(i: int, j: int) -> None:   # fixes i..j between two stays (or an edge); split at long silences
         k = i
         for n in range(i + 1, j + 1):
-            if pts[n]["t"] - pts[n - 1]["t"] > c["gap_min"] * 60:
+            if pts[n]["t"] - pts[n - 1]["t"] > c["gap_min"] * 60 and \
+                    not any(p["t0"] <= pts[n - 1]["t"] and pts[n]["t"] <= p["t1"] for p in pauses):
+                # (a silence inside a pause is the watch paused at a stop, not a hole in the route)
                 trip(k, n - 1)
                 a, b = pts[n - 1], pts[n]
                 gkm = dist((a["lat"], a["lon"]), (b["lat"], b["lon"])) / 1000

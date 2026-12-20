@@ -344,6 +344,31 @@ def _one_vehicle(fixes: list[dict[str, Any]], labels: list[str], held: list[bool
                 break
 
 
+ROAD_HOP_M = 10000.0       # one hop between two fixes at least this far,
+ROAD_HOP_KMH = 60.0        # at least this fast on average (a straight line: the road was longer still)
+ROAD_HOP_SHARE = 0.5       # and at least this much of the whole run
+
+
+def _road_hops(fixes: list[dict[str, Any]], labels: list[str], held: list[bool]) -> None:
+    """A ride or walk that is mostly one long hop at road speed is a car.
+
+    The speeds of a run are measured between its own fixes, so the hop into the
+    stop it ends at (or out of the one it starts from) counted for nothing: a
+    motorway drive with the phone silent, 90 km in 71 minutes between a few
+    slow fixes in town and a service area, came out as cycling."""
+    n = len(fixes)
+    for m, a, b in runs(labels):
+        if m not in ("walk", "cycle") or any(held[a:b]):
+            continue
+        lo = a - 1 if a > 0 and labels[a - 1] == "stay" else a
+        hi = b if b < n and labels[b] == "stay" else b - 1
+        hops = [(haversine(fixes[k]["lat"], fixes[k]["lon"], fixes[k + 1]["lat"], fixes[k + 1]["lon"]),
+                 _hop_floor(fixes[k], fixes[k + 1])) for k in range(lo, hi)]
+        total = sum(d for d, _ in hops)
+        if any(d >= ROAD_HOP_M and v >= ROAD_HOP_KMH and d >= ROAD_HOP_SHARE * total for d, v in hops):
+            labels[a:b] = ["drive"] * (b - a)
+
+
 def _merge_short(fixes: list[dict[str, Any]], labels: list[str], forced: list[bool]) -> None:
     """Merge movement runs too short to be an activity into a neighbour."""
     changed = True
@@ -465,13 +490,14 @@ def label(fixes: list[dict[str, Any]], overrides: list[dict[str, Any]] | None = 
     if found:
         # One or two fixes left between a drive and the stop it ends at.
         _merge_short(fixes, labels, held)
+    _road_hops(fixes, labels, held)
     _one_vehicle(fixes, labels, held)
     # Judged over the whole walk, pauses included, not leg by leg.
     _fast_walks_are_rides(fixes, speeds(fixes) if n else [], labels, forced)
     # (2.13.0 relabelled every interval faster than the label's limit to the next mode up here,
-    # `_impossible_steps`. Not called since 2.13.1: on 1 Hz phone and bike-computer tracks single
-    # GPS intervals pass 16 / 50 km/h all the time, and on a real history many trips were cut into dozens of
-    # 2-fix drive and cycle bits, rides with a device record gained drive, and some trips newly failed the sweep.)
+    # `_impossible_steps`. Not called since 2.13.0: on 1 Hz phone and bike-computer tracks single
+    # GPS intervals pass 16 / 50 km/h all the time, and 82 trips were cut into dozens of 2-fix drive and
+    # cycle bits, 19 Garmin rides and hikes gained drive, 4 trips newly failed the sweep.)
     # Each override is its own run, so a split segment keeps both halves even
     # while they share a mode.
     # A train run that contains such a hole is one ride: keep it one segment.
@@ -494,8 +520,8 @@ TURN_BACK_S = 300          # and within this long of it
 def _turns_back(fixes: list[dict[str, Any]], i: int, j: int) -> bool:
     """The walk leaves the pause [i, j) back the way it came. Kept as a stop, the way out
     and the way back are matched on their own; folded into the walk, the map has no U-turn
-    in the middle of a street and the line goes round the block (seen on a city walk:
-    7 min in a shop doorway, 115 m round a garden nobody walked round)."""
+    in the middle of a street and the line goes round the block (seen once:
+    7 min stood in a shop doorway, 115 m round a garden he never walked round)."""
     from .geo import bearing
     from .stays import centroid
     c = centroid(fixes[i:j])
@@ -547,7 +573,7 @@ def summary_speed(fixes: list[dict[str, Any]]) -> dict[str, float]:
 
 
 # The three helpers below and _impossible_steps come from 2.13.0 and keep its unit tests, but since
-# 2.13.1 nothing decides a mode with them (see api._choose_road and the end of label()).
+# 2.13.0 nothing decides a mode with them (see api._choose_road and the end of label()).
 # A car holds a road speed for minutes; a bike only passes it on a descent, for
 # seconds. That is a length of time above a speed, not a share of samples, so it
 # holds at any sampling rate: a fix every half minute is enough to see a car
